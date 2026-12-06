@@ -1,5 +1,23 @@
 # Magic Mirror — Durable rulings
 
+## 2026-12-06 — Every speaker stays connected through STOP (owner)
+
+Owner: the Edifier M330s, A1 and the Jabra "must always [be] in sync and in all audio play";
+"we can wait for everything to be ready then we play". Asked whether the Edifiers may stay
+connected to the Mac while the app is stopped: "Keep them connected".
+
+- STOP ends no Airfoil session: the Jabra, A1 and both Edifiers stay connected while the app is
+  stopped. Supersedes "STOP releases only the Edifier" (2026-11-08). Reason: ending an
+  Edifier's AirPlay session can freeze the speaker's AirPlay service for 120 s, which left the
+  following START with one Edifier or none.
+- A loop or Dance pressed from STOP releases its sound when **every** Edifier Airfoil lists has
+  joined, not the first one. The limits of 2026-11-09 stay (12 s for the Edifiers, 20 s from
+  app start), then it plays on what is ready: the owner chose keeping the sessions over a
+  wait of up to 2.5 min.
+- An Edifier that is not playing is a reported degrade (`music_output_airplay_partial`), also
+  when it is no longer listed.
+  [Record](docs/testing/speaker-join-2026-12-06.md).
+
 ## 2026-11-16 — Stickers cleaned for an automatic cutter (owner)
 
 Owner: "go ahead with the clean-up step, white margin is fine".
@@ -206,7 +224,7 @@ Report: [audit fixes 2026-11-08](docs/testing/audit-fixes-2026-11-08.md).
   needs no 6.5 min settle (owner, after the night sync measurements). A1 is kept awake while the
   app is stopped. **2026-11-08 (owner: fix the A1 unsync):** the Jabra (Computer) stays connected
   too, because its rejoin restarts A1's ~6 min glide (+134 ms after START, measured); STOP
-  releases only the Edifier.
+  releases only the Edifier (superseded 2026-12-06: STOP releases no speaker).
 - **2026-11-09 (owner):** a MUSIC/VIDEO LOOP pressed from STOP must start cleanly with every
   speaker in sync; a short delay is fine. Its sound waits for the final Airfoil route with the
   Edifier joined (bounded; runbook "A loop pressed from STOP").

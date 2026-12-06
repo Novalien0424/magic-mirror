@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -34,9 +34,11 @@ export function airfoilKind(speaker: Pick<AirfoilSpeaker, 'id' | 'name'>): Airfo
 export const BLUETOOTH_SETTLE_MS = 6.5 * 60_000
 /** An AirPlay connect normally lands on the next 10 s poll; this long without one is a degrade. */
 export const AIRPLAY_MISSING_MS = 30_000
-/** At start, music waits this long for the AirPlay speaker Airfoil is connecting (measured 0.9 s,
+/** At start, music waits this long for every AirPlay speaker Airfoil is connecting (measured 0.9 s,
  * 2026-11-09). An unreachable one held Airfoil's other outputs ~10 s (11-08), so 12 s covers that. */
 export const AIRPLAY_START_WAIT_MS = 12_000
+/** A venue AirPlay speaker not seen playing for this long is forgotten (removed from the venue). */
+export const AIRPLAY_KNOWN_MS = 14 * 24 * 3_600_000
 /** The longest a loop pressed from STOP holds its sound for the final route, from the app start. */
 export const MUSIC_ROUTE_WAIT_MS = 20_000
 /** How often the Bonjour check repeats while no AirPlay speaker is listed or a local record stands in. */
@@ -73,14 +75,6 @@ end run`
 const VOLUME = `on run argv
   tell application "Airfoil" to set (volume of (first speaker whose id is (item 1 of argv))) to ((item 2 of argv) as real)
 end run`
-const DISCONNECT = `on run argv
-  tell application "Airfoil"
-    repeat with i in argv
-      set s to (first speaker whose id is (i as text))
-      if connected of s then disconnect from s
-    end repeat
-  end tell
-end run`
 
 export function runOsascript(script: string, args: string[] = [], timeoutMs = 15_000): Promise<string> {
   return new Promise((resolve, reject) => execFile('/usr/bin/osascript', ['-e', script, ...args], { timeout: timeoutMs },
@@ -95,8 +89,6 @@ export function createAirfoilRoute(input: {
   launch?: () => Promise<void>
   writeFlag?: (on: boolean) => Promise<void>
   installed?: () => boolean
-  /** Detached disconnect at quit: it must finish after Electron exits. */
-  disconnectDetached?: (ids: string[]) => void
   /** Calibrated normal levels: AirPlay speakers keep their offset from the Jabra's level. */
   levels?: SpeakerLevels
   /** How long a freshly connected Bluetooth speaker stays silent while Airfoil syncs it. */
@@ -105,6 +97,8 @@ export function createAirfoilRoute(input: {
   localMusic?: () => boolean
   /** Settle start times of Bluetooth speakers kept connected through a stop (epoch ms by id). */
   settleState?: { load(): Record<string, number>; save(state: Record<string, number>): void }
+  /** The venue's AirPlay speakers: when each last played (epoch ms by id), so a missing one is known. */
+  airplayState?: { load(): Record<string, number>; save(state: Record<string, number>): void }
   now?: () => number
   pollMs?: number
   /** How often a start checks whether Airfoil has finished connecting its AirPlay speaker. */
@@ -124,8 +118,10 @@ export function createAirfoilRoute(input: {
   let stopped = false, active = false, failures = 0, level = levels.jabra, timer: ReturnType<typeof setTimeout> | undefined
   let targets: AirfoilSpeaker[] = [], lastReason = '', joined = new Set<string>()
   // 2026-11-08: after a reboot the Edifier was off the network, then listed but unresolvable, and
-  // music played on the Jabra alone with no reason anywhere. Since when no AirPlay speaker plays.
-  let airplayMissingSince: number | undefined, airplayMissing = false
+  // music played on the Jabra alone with no reason anywhere. 2026-12-05: one of two Edifiers was
+  // off the network for hours and nothing said so. Since when a venue AirPlay speaker is not
+  // playing, and the reason already reported for it.
+  let airplayMissingSince: number | undefined, airplayMissing = ''
   // Measured 2026-11-07: after Airfoil connects a Bluetooth speaker (A1) it starts ~130 ms late
   // and glides into sync at ~20 ms/min, settling after ~6 min (the Jabra and AirPlay speakers are
   // in sync at once). The speaker streams at Airfoil volume 0 meanwhile and then joins in sync.
@@ -134,11 +130,18 @@ export function createAirfoilRoute(input: {
   // stays connected through STOP, and a Computer join re-settles every connected Bluetooth speaker.
   const settleMs = input.bluetoothSettleMs ?? BLUETOOTH_SETTLE_MS, clock = input.now ?? Date.now
   const settling = new Map<string, number>()
-  const statePath = join(dirname(input.flagPath), 'bluetooth-settle.json')
-  const settleState = input.settleState ?? {
-    load: () => { try { return JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, number> } catch { return {} } },
-    save: (state: Record<string, number>) => { try { writeFileSync(statePath, JSON.stringify(state)) } catch { /* best effort */ } },
+  const stateFile = (name: string) => {
+    const path = join(dirname(input.flagPath), name)
+    return {
+      load: () => { try { return JSON.parse(readFileSync(path, 'utf8')) as Record<string, number> } catch { return {} } },
+      save: (state: Record<string, number>) => { try { writeFileSync(path, JSON.stringify(state)) } catch { /* best effort */ } },
+    }
   }
+  const settleState = input.settleState ?? stateFile('bluetooth-settle.json')
+  const airplayState = input.airplayState ?? stateFile('airplay-speakers.json')
+  // AirPlay speakers that played here lately. One that is absent later (not connected, or not even
+  // listed) is then a reported degrade instead of a silently smaller group.
+  let known = new Map<string, number>()
   // Computer seen disconnected since it last played; its next join restarts the Bluetooth glide.
   let localDown = false
   let savedSettling = ''
@@ -203,8 +206,9 @@ export function createAirfoilRoute(input: {
   }
   // The route a start's music waits for, decided once per start (owner 2026-11-09: a loop pressed
   // from STOP played ~0.5 s on the direct speakers, paused while the route moved to Airfoil, then
-  // restarted, and the Edifier joined ~10 s later). 'airfoil' once Airfoil plays and its AirPlay
-  // speaker has joined (or AIRPLAY_START_WAIT_MS passed); 'direct' when Airfoil is unavailable.
+  // restarted, and the Edifier joined ~10 s later; owner 2026-12-06: music began with one of the
+  // two Edifiers, the other joined later). 'airfoil' once Airfoil plays and every AirPlay speaker
+  // it lists has joined (or AIRPLAY_START_WAIT_MS passed); 'direct' when Airfoil is unavailable.
   let decide: ((route: MusicRoute) => void) | undefined
   let decided: Promise<MusicRoute> = Promise.resolve('direct')
   const settleRoute = (route: MusicRoute) => { const done = decide; decide = undefined; done?.(route) }
@@ -227,9 +231,10 @@ export function createAirfoilRoute(input: {
       if (!decide || stopped) break
       let speakers: AirfoilSpeaker[] = []
       try { speakers = parseAirfoilSpeakers(await run(LIST)) } catch { /* the next poll decides */ }
-      if (speakers.some(speaker => speaker.connected && airfoilKind(speaker) === 'airplay')) { pollNow(); break }
+      const airplay = speakers.filter(speaker => airfoilKind(speaker) === 'airplay')
+      if (airplay.length && airplay.every(speaker => speaker.connected)) { pollNow(); break }
       // A speaker Airfoil has only now listed has not been asked to connect: the poll does that once.
-      if (speakers.some(speaker => airfoilKind(speaker) === 'airplay' && !targets.some(target => target.id === speaker.id))) pollNow()
+      if (airplay.some(speaker => !targets.some(target => target.id === speaker.id))) pollNow()
       if (clock() >= airplayDeadline) { input.degraded('music_output_airplay_start_wait_expired'); settleRoute('airfoil'); break }
     }
     probing = false
@@ -302,7 +307,13 @@ export function createAirfoilRoute(input: {
     const count = (kind: AirfoilKind) => targets.filter(speaker => speaker.connected && airfoilKind(speaker) === kind).length
     if (!wasActive) input.report('music_output_airfoil_ready', { speakers: targets.filter(s => s.connected).length, airplay: count('airplay'), bluetooth: count('bluetooth') })
     else if (reconnected) input.report('music_output_airfoil_speaker_reconnected', { speakers: reconnected })
-    const listed = targets.some(speaker => airfoilKind(speaker) === 'airplay')
+    const airplay = targets.filter(speaker => airfoilKind(speaker) === 'airplay'), listed = airplay.length > 0
+    const playing = airplay.filter(speaker => speaker.connected)
+    // Remember who plays (a daily refresh is enough) and forget speakers gone for two weeks.
+    let knownChanged = false
+    for (const speaker of playing) if (!(clock() - (known.get(speaker.id) ?? -Infinity) < 24 * 3_600_000)) { known.set(speaker.id, clock()); knownChanged = true }
+    for (const [id, seen] of known) if (!(clock() - seen < AIRPLAY_KNOWN_MS)) { known.delete(id); knownChanged = true }
+    if (knownChanged) airplayState.save(Object.fromEntries(known))
     if (input.discovery && !discovering && clock() >= nextDiscovery && (!listed || input.discovery.active())) {
       nextDiscovery = clock() + AIRPLAY_DISCOVERY_RETRY_MS
       discovering = true
@@ -314,19 +325,18 @@ export function createAirfoilRoute(input: {
     }
     if (decide) {
       const waiting = listed || (expectAirplay && (airplayDeadline === undefined || clock() < airplayDeadline))
-      if (count('airplay') || !waiting) settleRoute('airfoil')
+      if ((listed && playing.length === airplay.length) || !waiting) settleRoute('airfoil')
       else if (!probing) void probeAirplay()
     }
-    // No AirPlay speaker (Edifier) for 30 s: listed but refusing, or not found on the network at all.
-    if (count('airplay')) {
-      if (airplayMissing) input.report('music_output_airplay_restored', { speakers: count('airplay') })
-      airplayMissingSince = undefined; airplayMissing = false
+    // A venue AirPlay speaker (Edifier) not playing for 30 s, said once per case: none plays
+    // (listed but refusing, or not found on the network at all), or some play and another does not.
+    if (playing.length && playing.length === airplay.length && [...known.keys()].every(id => playing.some(speaker => speaker.id === id))) {
+      if (airplayMissing) input.report('music_output_airplay_restored', { speakers: playing.length })
+      airplayMissingSince = undefined; airplayMissing = ''
     } else {
       airplayMissingSince ??= clock()
-      if (!airplayMissing && clock() - airplayMissingSince >= AIRPLAY_MISSING_MS) {
-        airplayMissing = true
-        input.degraded(targets.some(speaker => airfoilKind(speaker) === 'airplay') ? 'music_output_airplay_unreachable' : 'music_output_airplay_not_found')
-      }
+      const reason = playing.length ? 'music_output_airplay_partial' : listed ? 'music_output_airplay_unreachable' : 'music_output_airplay_not_found'
+      if (airplayMissing !== reason && clock() - airplayMissingSince >= AIRPLAY_MISSING_MS) { airplayMissing = reason; input.degraded(reason) }
     }
   }
   let cycling = false, again = false
@@ -354,9 +364,10 @@ export function createAirfoilRoute(input: {
       }
       // A previous run that died keeps no stale route: music is direct until Airfoil is verified.
       await writeFlag(false).catch(() => undefined); active = false
-      airplayMissingSince = undefined; airplayMissing = false
+      airplayMissingSince = undefined; airplayMissing = ''
       expectAirplay = false; nextDiscovery = 0
       resumed = settleState.load()
+      known = new Map(Object.entries(airplayState.load()).filter(([, seen]) => Number.isFinite(seen)))
       await launch().catch(() => undefined)
       void loop()
     },
@@ -366,19 +377,19 @@ export function createAirfoilRoute(input: {
       level = Math.min(2, Math.max(0, next))
       refreshAirplay()
     },
-    /** Synchronous for will-quit: the flag goes now, the disconnect finishes on its own. Bluetooth
-     * speakers (owner 2026-11-07) and Computer (2026-11-08: its rejoin restarts the Bluetooth glide)
-     * stay connected, so Airfoil keeps them in sync while the app is stopped and the next start needs
-     * no settle time. Only AirPlay speakers are released; their reconnect leaves Bluetooth in sync. */
+    /** Synchronous for will-quit: only the flag goes. Every speaker stays connected in Airfoil, so
+     * it keeps them in sync while the app is stopped and the next start has nothing to join:
+     * Bluetooth (owner 2026-11-07), Computer (2026-11-08: its rejoin restarts the Bluetooth glide)
+     * and, since 2026-12-06, the AirPlay speakers. Ending an Edifier M330 II's session can freeze
+     * its AirPlay service for 120 s (measured 12-06: about one end in three; the request is received
+     * and never answered), so the START after a STOP found one Edifier or none. A session that is
+     * never ended needs no new one. A speaker that is missing anyway is retried on every poll:
+     * Airfoil does not finish a connect it was asked for during the freeze. */
     stop(): void {
       stopped = true; clearTimeout(timer); active = false; settleRoute('direct')
       input.discovery?.stop()
       if (input.writeFlag) void input.writeFlag(false).catch(() => undefined)
       else rmSync(input.flagPath, { force: true })
-      const ids = targets.filter(speaker => speaker.connected && airfoilKind(speaker) === 'airplay').map(speaker => speaker.id)
-      if (!ids.length) return
-      if (input.disconnectDetached) input.disconnectDetached(ids)
-      else spawn('/usr/bin/osascript', ['-e', DISCONNECT, ...ids], { detached: true, stdio: 'ignore' }).unref()
     },
     isActive: () => active,
     /** The route this start's music should wait for (see `decide`); resolves once per start. */

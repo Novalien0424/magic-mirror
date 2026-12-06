@@ -1,6 +1,23 @@
-# Magic Mirror — current handoff, 2026-11-15
+# Magic Mirror — current handoff, 2026-12-06
 
 ## Current delivery
+
+**12-06 09:40 Edifiers late or missing at START: root cause fixed, deployed (Claude).** Owner:
+one M330 sometimes silent, and loops/Dance starting quietly and becoming full later. Cause:
+ending an Edifier's AirPlay session can freeze the speaker's AirPlay service for 120 s (seen in
+a packet capture: the end request is acknowledged and never answered; 3 of 8 ends on 8D58),
+and STOP ended both sessions every time. Since 12-02 only 1 of 6 quick STOP→START pairs had
+both Edifiers when the music was released. Now STOP ends no session
+([ruling](DECISIONS.md)), a start waits for every listed Edifier, and a missing one is
+reported (`music_output_airplay_partial`). On the deployed build at 1%: 15 of 15 quick
+STOP→START cycles started on four speakers in ~1.1 s; a deliberately frozen Edifier gave the
+bounded start, the marker and its own return after ~130 s. Production restored 09:40 by the
+real MUSIC LOOP key (four speakers, normal levels). Not done: Dance live (90% volume), an
+acoustic sync measurement (needs loud chirps), sync after days on one session. My first test
+overlapped the owner's 08:37 START and dropped the Edifiers eight times under live music.
+[Record](docs/testing/speaker-join-2026-12-06.md). Open, owner: the Mac's Wi-Fi has lost group
+traffic 17 times since 11-21 (roam pairs every 4–5 h; healed only while the app is stopped);
+one Edifier was off the network for ~5 h on 12-05.
 
 **11-16 16:18 stickers cleaned for a cutter, deployed (Claude):** owner asked whether
 the stickers suit an automatic cutter, then "go ahead with the clean-up step, white
@@ -278,16 +295,22 @@ Earlier delivery, detail in the archived handoff and the linked reports:
    a marker when a Bluetooth speaker drops is still missing.
 0b. Camera: photo-reference Conversation and Studio runs with consenting people, one and
    several in view (the several-people cut is deployed but proven only by tests).
-1. VIDEO LOOP start sound and the dark TV (above): a non-Jabra recording of two VIDEO LOOP
-   starts from STOP, or the owner's go-ahead for three starts at normal volume through the A1's
-   microphone. No fix exists yet.
+1. VIDEO LOOP start sound (11-14, above): the owner's 12-06 description (quiet music, then all
+   speakers) is the Edifier fault fixed on 12-06. Whether the Jabra also leads the others by
+   ~1 s in the first seconds is still unmeasured (needs a non-Jabra microphone); ask only if
+   the owner still hears a short sound first. The dark TV item stays.
+1a. Speakers after 12-06: owner listens to a few real key starts; if an Edifier is ever late
+   again read `MUSIC_OUTPUT` for `_start_wait_expired` / `_partial` and what ended its session
+   (Airfoil relaunch, power, network). Optional: an acoustic sync measurement after the
+   sessions have been up for days (loud chirps, owner's go-ahead).
 2. Owner, at the Neo: on the Music page press VOL− quickly several times and use the Mac
    (switch apps): the page must stay; MUSIC LOOP or the folder key again must not restart the song.
 3. Owner go-ahead for a simulated-fault test (temporary firewall rule dropping incoming group
    traffic on Wi-Fi): proves the Edifier fallback and whether playback survives the fault.
-4. At the next real fault: `/Library/Logs/MagicMirror/net-watch.log` (onset, roam count, heal
-   result) and whether another 6 GHz client sees the speakers. Prevention is a wired LAN port
-   for the Mac or leaving the 6 GHz multi-link network.
+4. Wi-Fi (owner decision): `net-watch.log` shows 17 group-traffic faults since 11-21, each
+   after two roams 10 minutes apart (every 4–5 h), healed only while the app is stopped.
+   Prevention is a wired LAN port for the Mac (a second adapter; the built-in port is the TV
+   board link) or leaving the 6 GHz multi-link network.
 5. Owner, in the room at real volume: an online song and a loop on every speaker, the second
    Edifier included (no voice wake while music plays; use STOP); music during a conversation
    comes only from A1 and the Edifiers.

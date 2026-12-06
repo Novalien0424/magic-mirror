@@ -154,9 +154,11 @@ reconnects speakers every 10 s, keeps AirPlay speakers at the Jabra's level, and
 `ops/music-device/airfoil-route` only once the Jabra is connected; the music-loop helpers
 then wrap only the music device (the public "Magic Mirror Speakers" default output stays).
 Without Airfoil the flag goes and the direct group below returns (Edifier silent;
-`MUSIC_OUTPUT music_output_airfoil_*` reason). No AirPlay speaker for 30 s is reported once:
-`music_output_airplay_unreachable` (listed, not connecting) or `_not_found` (not listed),
-then `_restored`. The TV (HDMI) is not in the Airfoil group. Raven's voice stays on the Jabra.
+`MUSIC_OUTPUT music_output_airfoil_*` reason). An Edifier not playing for 30 s is reported once
+per case: `music_output_airplay_unreachable` (none plays; listed, not connecting), `_not_found`
+(none listed) or `_partial` (some play, another does not, including one that played here in the
+last 14 days and is no longer listed: `ops/music-device/airplay-speakers.json`; delete the
+file to forget a removed speaker at once), then `_restored` when all play. The TV (HDMI) is not in the Airfoil group. Raven's voice stays on the Jabra.
 
 **Edifier not listed (2026-11-14).** Do not power-cycle the speakers first. After days of
 uptime the Mac's Wi-Fi link (6 GHz, multi-link, Orbi RBE771) stopped receiving all group
@@ -216,15 +218,28 @@ and the Edifier but never the linked Jabras (echo cancelling). Findings:
   `music_output_bluetooth_settling` / `_joined`); A1 then joins in sync. The glide also restarts
   when **Computer (the Jabra) joins** while A1 stays connected (2026-11-08: +115/+134 ms, in sync
   after ~6 min); an Edifier reconnect leaves A1 in sync. So STOP keeps Computer and Bluetooth
-  speakers connected and releases only AirPlay speakers, and the next start plays A1 at once
-  (measured −1..±21 ms from the first block). If Computer joins anyway (Airfoil relaunch, Jabra
+  speakers connected, and the next start plays A1 at once (measured −1..±21 ms from the first
+  block). If Computer joins anyway (Airfoil relaunch, Jabra
   replug), Main re-settles each connected Bluetooth speaker
   (`music_output_bluetooth_resync_computer_joined`). A quick STOP/START resumes the remaining
   settle time (`ops/music-device/bluetooth-settle.json`); a fresh A1 connect waits again.
-- **A loop pressed from STOP starts ~2 s after the app, on every speaker at once** (owner
-  2026-11-09: clean start, delay is fine). Main holds its sound until Airfoil plays with the
-  Edifier joined and macOS's default output is on the Airfoil device
-  (`music_output_route_settled ms=…`). Limits: 12 s for the Edifier
+- **STOP ends no speaker session (2026-12-06).** Ending an Edifier M330 II's AirPlay session
+  can freeze its AirPlay service for 120 s (about one end in three on 8D58; firmware 55.0): the
+  speaker acknowledges the request and answers nothing, `/info` included, then recovers by
+  itself. STOP used to end both sessions, so the next START found one Edifier or none, played
+  on the Jabra and A1 after the 12 s wait, and the Edifier joined 40–120 s later. Now the Jabra,
+  A1 and both Edifiers stay connected in Airfoil while the app is stopped
+  (`music_output_airfoil_ready speakers=4 airplay=2` at START, settled in ~1.1 s). Do not
+  disconnect an Edifier by hand before a START; if one was disconnected, powered off or Airfoil
+  was relaunched, a START in the next 2 min may begin without it (`_start_wait_expired`, then
+  `_partial`, then `_restored`): Main asks it to connect on every 10 s poll, and Airfoil does
+  not finish a connect it was asked for during the freeze. While the app is stopped nothing
+  reconnects a dropped speaker; the next START does.
+  [Record](../../docs/testing/speaker-join-2026-12-06.md).
+- **A loop pressed from STOP starts ~1 s after the app, on every speaker at once** (owner
+  2026-11-09: clean start, delay is fine). Main holds its sound until Airfoil plays with
+  **every** Edifier it lists joined and macOS's default output is on the Airfoil device
+  (`music_output_route_settled ms=…`). Limits: 12 s for the Edifiers
   (`music_output_airplay_start_wait_expired`), 20 s from app start
   (`music_output_route_wait_expired`); then it plays on what is ready. Before, it began on the
   temporary direct group and restarted ~0.5 s later when the route moved to Airfoil.
@@ -258,7 +273,8 @@ Re-tune after adding a speaker: STOP, measure with
 one continuous microphone, and alternating speaker blocks. Use A1's mic for the Jabras
 with A1 transmission off; use the Jabra mic for A1. The runner restores normal levels
 and deletes its raw recording. It leaves connections intact between measurements.
-After the last run disconnect only the Edifier, as STOP does. A run that reconnected Computer
+After the last run leave every speaker connected, as STOP does (ending an Edifier session can
+freeze the speaker for 2 min). A run that reconnected Computer
 or A1 (`no-a1`) restarts A1's glide: wait 6.5 min with both connected before START.
 To change calibration,
 write `syncOffsets` with Airfoil quit (values beyond the ±1 s sliders are ignored), relaunch,

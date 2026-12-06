@@ -154,10 +154,17 @@ rulings. Historical failures remain in linked reports, even when later repaired.
   fallback in a simulated fault (temporary firewall rule; owner go-ahead needed); (2) at the next
   fault read `net-watch.log` (onset, roam count, heal result) and check another 6 GHz client, to
   separate router from Mac; (3) prevention: wired LAN for the Mac (needs a second adapter) or off
-  the 6 GHz multi-link network. [Investigation](docs/testing/sound-system-2026-11-14.md).
+  the 6 GHz multi-link network. 12-06: the fault has recurred 17 times since 11-21, each after
+  two roams 10 minutes apart; the watch healed each while the app was stopped. [Investigation](docs/testing/sound-system-2026-11-14.md).
+- [ ] **Edifier AirPlay freeze (12-06).** Ending an M330 II's session can freeze its AirPlay
+  service for 120 s (firmware 55.0); STOP no longer ends sessions, so a START is clear of it.
+  Open: (1) a newer Edifier firmware (owner, Edifier app) and a re-test of session ends;
+  (2) nothing reconnects a speaker that drops while the app is stopped until the next START;
+  (3) acoustic sync after days on one session is unmeasured; (4) one Edifier was off the
+  network for ~5 h on 12-05, cause unknown. [Record](docs/testing/speaker-join-2026-12-06.md).
 - [ ] **Airfoil sync — open items.** All music plays through Airfoil (runbook "Airfoil music route").
   (1) A1 wanders ±20 ms with 30–40 ms jumps on its weak link and joins 6.5 min after a fresh connect
-  (it and the Jabra stay connected through STOP, so START plays it at once); move it nearer the Mac mini or replace it. (2) The TV (HDMI) is
+  (every speaker stays connected through STOP, so START plays it at once); move it nearer the Mac mini or replace it. (2) The TV (HDMI) is
   outside the Airfoil group; its picture delay (67 ms) is compensated in `mmlt` (2081 ms), so lip-sync
   rests on the audio total. (3) The Jabra pair's absolute delay rests on the 11-01 iPad memo. (4) The
   second Edifier (621E, offset −0.130 s, 6–13 ms behind the first on 11-14) has not been heard by a person.

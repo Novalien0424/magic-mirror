@@ -27,8 +27,10 @@ continuous mic, scans 0–30 s, deletes raw audio and resets/read-checks levels.
 mic with `no-a1`; A1: Jabra mic with `group` (a Jabra mic cannot hear a Jabra; A1's mic
 switches A1 to HFP). Compare speakers within one capture. Wait ≥2 min after an Edifier
 connect; A1 glides ~6 min (starts ~130 ms late) after its own connect **or a Computer
-(Jabra) join**, not after an Edifier join. End as STOP does: Computer and A1 connected,
-only the Edifier released; after reconnecting either, wait 6.5 min before START. Never
+(Jabra) join**, not after an Edifier join. End as STOP does: every speaker left connected
+(12-06: ending an Edifier's session can freeze its AirPlay service for 120 s, so never
+disconnect one before a START; wait 2 min if you did); after reconnecting Computer or A1,
+wait 6.5 min before START. Never
 select the Edifier in macOS Sound settings; relaunch Airfoil only in authorized tests.
 A loop pressed from STOP must start after `music_output_route_settled` (11-09); check that
 order in `app.out.log`. A 1% cold-loop check on the production app: quiet with
@@ -73,6 +75,14 @@ when the app rebuilds its audio devices at start. Sound tests run at 1% unless t
 allows more for that test, and levels are restored. Never run System Information or
 `system_profiler` on this Mac: HDMI re-plug bursts began with them and the board then failed
 to lock for 10 min ([record](../../../../docs/testing/video-loop-start-2026-11-14.md)).
+
+Tests on the speakers or Airfoil outside a lease (12-06): the owner can press START at any
+moment, so check before every step that Electron is not running (compare `ps -axo comm=` with
+the canonical Electron path; `pgrep -f` also matches your own shell) and stop if it is. A looping
+connect test once kept disconnecting the Edifiers under live music. To see an Edifier freeze:
+`curl -m 1 http://<ip>:<port>/info` (port from `dns-sd -L "<name>" _airplay._tcp`) gets no
+answer while ping works. A 1% START/STOP cycle needs a new capture file for every
+`qa-output-volume quiet` (it refuses to overwrite) because the STOP key resets the levels.
 
 Electron QA holds the operator lease, so venue Stream Deck presses fail with
 `electron_owner_busy` meanwhile: tell the owner before a long batch. Acoustic wake

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { AIRFOIL_LOCAL_ID, AIRFOIL_SOURCE, AIRPLAY_DISCOVERY_RETRY_MS, AIRPLAY_START_WAIT_MS, airfoilKind, createAirfoilRoute, parseAirfoilSpeakers } from '../../src/main/airfoil-route'
+import { AIRFOIL_LOCAL_ID, AIRFOIL_SOURCE, AIRPLAY_DISCOVERY_RETRY_MS, AIRPLAY_KNOWN_MS, AIRPLAY_START_WAIT_MS, airfoilKind, createAirfoilRoute, parseAirfoilSpeakers } from '../../src/main/airfoil-route'
 import { parseSpeakerLevels } from '../../src/main/speaker-levels'
 
 const LIST = [
@@ -150,21 +150,24 @@ describe('Airfoil venue route', () => {
     route.stop()
   })
 
-  it('releases only AirPlay speakers at stop, keeping Computer and Bluetooth connected, so the next start skips the settle', async () => {
-    const airfoil = fakeAirfoil(), released: string[][] = [], a1 = 'AA-BB-CC-00-11-22:output'
+  it('keeps every speaker connected at stop (a new Edifier session can hang ~2 min), so the next start has nothing to join', async () => {
+    const airfoil = fakeAirfoil(), a1 = 'AA-BB-CC-00-11-22:output', edifier = 'AABBCC001133@EDIFIER M330 Ⅱ 1133'
     const options = { flagPath: '/flag', degraded: vi.fn(), run: airfoil.run, launch: async () => {}, installed: () => true,
-      writeFlag: async () => {}, pollMs: 5, bluetoothSettleMs: 60_000, now: () => 0, disconnectDetached: (ids: string[]) => { released.push(ids); ids.forEach(id => airfoil.connected.delete(id)) } }
+      writeFlag: async () => {}, pollMs: 5, bluetoothSettleMs: 60_000, now: () => 0 }
     const first = createAirfoilRoute({ ...options, report: vi.fn() })
     await first.start()
     await vi.waitFor(() => expect(airfoil.connected.size).toBe(3))
     await new Promise(resolve => setTimeout(resolve, 20))
     first.stop()
-    expect(released).toEqual([['AABBCC001133@EDIFIER M330 Ⅱ 1133']])
-    expect([...airfoil.connected].sort()).toEqual([AIRFOIL_LOCAL_ID, a1].sort())
-    // The next run finds Computer and A1 still connected and in sync: A1 plays at once.
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect([...airfoil.connected].sort()).toEqual([AIRFOIL_LOCAL_ID, a1, edifier].sort())
+    expect(airfoil.run.mock.calls.some(([script]) => script.includes('disconnect'))).toBe(false)
+    // The next run finds every speaker still connected and in sync: the route settles on its first
+    // look, with the Edifier already counted, and A1 plays at once.
     const report = vi.fn(), second = createAirfoilRoute({ ...options, report })
     await second.start()
-    await vi.waitFor(() => expect(report).toHaveBeenCalledWith('music_output_airfoil_ready', { speakers: 3, airplay: 1, bluetooth: 1 }))
+    await expect(second.ready()).resolves.toBe('airfoil')
+    expect(report).toHaveBeenCalledWith('music_output_airfoil_ready', { speakers: 3, airplay: 1, bluetooth: 1 })
     expect(airfoil.volumes.get(a1)).toBe(1)
     expect(report).not.toHaveBeenCalledWith('music_output_bluetooth_settling', expect.anything())
     second.stop()
@@ -175,8 +178,7 @@ describe('Airfoil venue route', () => {
     const airfoil = fakeAirfoil(), a1 = 'AA-BB-CC-00-11-22:output'
     const options = { flagPath: '/flag', degraded: vi.fn(), run: airfoil.run, launch: async () => {}, installed: () => true,
       writeFlag: async () => {}, pollMs: 5, bluetoothSettleMs: 1000, now: () => t,
-      settleState: { load: () => state, save: (next: Record<string, number>) => { state = { ...next } } },
-      disconnectDetached: (ids: string[]) => ids.forEach(id => airfoil.connected.delete(id)) }
+      settleState: { load: () => state, save: (next: Record<string, number>) => { state = { ...next } } } }
     const first = createAirfoilRoute({ ...options, report: vi.fn() })
     await first.start()
     await vi.waitFor(() => expect(state[a1]).toBe(0))
@@ -426,6 +428,76 @@ describe('the route a start waits for (owner 2026-11-09: a clean start on every 
     expect(discovery.refresh).toHaveBeenCalledTimes(1)
     time = AIRPLAY_DISCOVERY_RETRY_MS
     await vi.waitFor(() => expect(discovery.refresh).toHaveBeenCalledTimes(2))
+    route.stop()
+  })
+
+  // Two Edifiers; the second joins Airfoil only when `join()` is called (owner 2026-12-06: music
+  // began with one Edifier and the other joined later).
+  const second = 'AABBCC001166@EDIFIER M330 Ⅱ 1166'
+  function twoEdifiers() {
+    const airfoil = fakeAirfoil(`${LIST}\n${second}\tEDIFIER M330 Ⅱ 1166\tfalse`)
+    let joins = false
+    const run = vi.fn(async (script: string, args: string[] = []) => {
+      if (script.includes('connect to') && args[0] === second && !joins) return 'false'
+      return airfoil.run(script, args)
+    })
+    return { airfoil, run, join: () => { joins = true } }
+  }
+
+  it('waits for every Edifier Airfoil lists, not the first one to join', async () => {
+    const fake = twoEdifiers(), settled = vi.fn(), degraded = vi.fn()
+    const route = createAirfoilRoute({ flagPath: '/flag', report: vi.fn(), degraded, run: fake.run, launch: async () => {}, installed: () => true,
+      writeFlag: async () => {}, pollMs: 5, probeMs: 5, now: () => 0 })
+    await route.start()
+    void route.ready().then(settled)
+    await vi.waitFor(() => expect(fake.airfoil.connected.has(edifier)).toBe(true))
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(settled).not.toHaveBeenCalled()
+    fake.join()
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledWith('airfoil'))
+    expect(fake.airfoil.connected.has(second)).toBe(true)
+    expect(degraded).not.toHaveBeenCalled()
+    route.stop()
+  })
+
+  it('starts without an Edifier that does not join in time, says one is missing, and says when all play again', async () => {
+    let time = 0
+    const fake = twoEdifiers(), settled = vi.fn(), degraded = vi.fn(), report = vi.fn()
+    const route = createAirfoilRoute({ flagPath: '/flag', report, degraded, run: fake.run, launch: async () => {}, installed: () => true,
+      writeFlag: async () => {}, pollMs: 5, probeMs: 5, now: () => time })
+    await route.start()
+    void route.ready().then(settled)
+    await vi.waitFor(() => expect(fake.airfoil.connected.has(edifier)).toBe(true))
+    time = AIRPLAY_START_WAIT_MS
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledWith('airfoil'))
+    expect(degraded).toHaveBeenCalledWith('music_output_airplay_start_wait_expired')
+    expect(degraded).not.toHaveBeenCalledWith('music_output_airplay_partial')
+    time = 30_000
+    await vi.waitFor(() => expect(degraded).toHaveBeenCalledWith('music_output_airplay_partial'))
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(degraded.mock.calls.filter(([reason]) => reason === 'music_output_airplay_partial')).toHaveLength(1)
+    fake.join()
+    await vi.waitFor(() => expect(report).toHaveBeenCalledWith('music_output_airplay_restored', { speakers: 2 }))
+    route.stop()
+  })
+
+  it('says an Edifier that played here before is missing when Airfoil no longer lists it, until it is forgotten', async () => {
+    let time = 1_000_000
+    const saved: Array<Record<string, number>> = []
+    const airplayState = { load: () => ({ [edifier]: 900_000, [second]: 900_000 }), save: (state: Record<string, number>) => { saved.push(state) } }
+    const airfoil = fakeAirfoil(), degraded = vi.fn(), report = vi.fn()
+    const route = createAirfoilRoute({ flagPath: '/flag', report, degraded, run: airfoil.run, launch: async () => {}, installed: () => true,
+      writeFlag: async () => {}, pollMs: 5, now: () => time, airplayState })
+    await route.start()
+    // The listed Edifier joined, so the start does not wait for the one that is not there.
+    await expect(route.ready()).resolves.toBe('airfoil')
+    time += 30_000
+    await vi.waitFor(() => expect(degraded).toHaveBeenCalledWith('music_output_airplay_partial'))
+    expect(report).not.toHaveBeenCalledWith('music_output_airplay_restored', expect.anything())
+    // Two weeks without it: forgotten, and the remaining speaker counts as the whole set again.
+    time = 900_000 + AIRPLAY_KNOWN_MS
+    await vi.waitFor(() => expect(report).toHaveBeenCalledWith('music_output_airplay_restored', { speakers: 1 }))
+    expect(Object.keys(saved.at(-1)!)).toEqual([edifier])
     route.stop()
   })
 
