@@ -264,6 +264,8 @@ export interface MirrorBridge extends SharedRendererBridge {
   reportRealtimeFailure(report: RealtimeFailureReport): void
   reportRealtimeMetadata(report: RealtimeRendererMetadataReport): void
   requestSleep(): void
+  /** The mirror's error boundary latched; Main recreates the renderer (its heartbeat still beats). */
+  reportBoundaryFailure?(): void
   requestMedia(request: import('./media-skill').MediaSkillRequest, identity: RealtimeSessionIdentity): Promise<import('./media-skill').MediaSkillResult>
   studio?(request: import('./portrait-studio').StudioRequest, identity: RealtimeSessionIdentity): Promise<import('./portrait-studio').StudioReply>
   imageSkill?(request: import('./image-skill').ImageSkillRequest, identity: RealtimeSessionIdentity): Promise<import('./image-skill').ImageSkillReply>

@@ -902,7 +902,7 @@ export function createConsoleConfigController(
   }
 
   async function getModels(): Promise<ConsoleResponse<ConsoleModelsPayload>> {
-    if (resolutionStale) return responseError('console_config_refresh_failed', 'cause=refresh_failed')
+    if (!(await refreshIfStale())) return responseError('console_config_refresh_failed', 'cause=refresh_failed')
     const service = getService(options)
     if (service === null) return responseError('console_not_ready', 'cause=config_service_unavailable')
     try {
@@ -976,7 +976,7 @@ export function createConsoleConfigController(
   }
 
   async function testDraft(): Promise<ConsoleResponse<ConsoleDraftTestResult>> {
-    if (resolutionStale) return responseError('console_config_refresh_failed', 'cause=refresh_failed')
+    if (!(await refreshIfStale())) return responseError('console_config_refresh_failed', 'cause=refresh_failed')
     const service = getService(options)
     if (service === null) return responseError('console_not_ready', 'cause=config_service_unavailable')
     try {
@@ -1028,13 +1028,33 @@ export function createConsoleConfigController(
     }
   }
 
-  async function refreshAfterMutation(): Promise<ConsoleResponse<ConsoleConfigPayload>> {
-    let refreshed: ConsoleConfigRefreshResult
+  async function attemptRefresh(): Promise<ConsoleConfigRefreshResult> {
     try {
-      refreshed = await options.refreshConfig()
+      return await options.refreshConfig()
     } catch {
-      refreshed = { ok: false, error: 'console_config_refresh_failed', reason: 'cause=refresh_failed' }
+      return { ok: false, error: 'console_config_refresh_failed', reason: 'cause=refresh_failed' }
     }
+  }
+
+  // A failed post-mutation refresh is re-attempted by the next guarded call, so the Console can always repair it.
+  async function refreshIfStale(): Promise<boolean> {
+    if (!resolutionStale) return true
+    const refreshed = await attemptRefresh()
+    if (!refreshed.ok) {
+      emitAction(options, 'config_refresh_failed', 'failed', 'cause=refresh_failed', 'console_config_refresh_failed')
+      return false
+    }
+    resolutionStale = false
+    cachedResolution = refreshed.resolution
+    draftTest = null
+    emitAction(options, 'config_refresh_recovered', 'success', 'cause=refresh_retried')
+    return true
+  }
+
+  async function refreshAfterMutation(): Promise<ConsoleResponse<ConsoleConfigPayload>> {
+    let refreshed = await attemptRefresh()
+    // Main's refresh is a serialized, idempotent re-read, so one immediate retry is safe.
+    if (!refreshed.ok) refreshed = await attemptRefresh()
     if (!refreshed.ok) {
       resolutionStale = true
       cachedResolution = null
@@ -1056,7 +1076,7 @@ export function createConsoleConfigController(
     emitAction(options, 'config_publish_requested', 'info', 'operation=publish;action=requested')
     const parsed = sanitizeConfirmation(confirmation)
     if (parsed === null || parsed.operation !== 'publish') return invalidConfirmation()
-    if (resolutionStale) return responseError('console_config_refresh_failed', 'cause=refresh_failed')
+    if (!(await refreshIfStale())) return responseError('console_config_refresh_failed', 'cause=refresh_failed')
     try {
       const currentDiff = await readOperationDiff('publish')
       if (currentDiff === null) return responseError('console_not_ready', 'cause=config_service_unavailable')
@@ -1098,7 +1118,7 @@ export function createConsoleConfigController(
     emitAction(options, 'config_rollback_requested', 'info', 'operation=rollback;action=requested')
     const parsed = sanitizeConfirmation(confirmation)
     if (parsed === null || parsed.operation !== 'rollback') return invalidConfirmation()
-    if (resolutionStale) return responseError('console_config_refresh_failed', 'cause=refresh_failed')
+    if (!(await refreshIfStale())) return responseError('console_config_refresh_failed', 'cause=refresh_failed')
     try {
       const currentDiff = await readOperationDiff('rollback')
       if (currentDiff === null) return responseError('console_not_ready', 'cause=config_service_unavailable')
@@ -1147,7 +1167,7 @@ export function createConsoleConfigController(
       emitAction(options, 'runtime_snapshot_created', 'failed', result.reason)
       return { ok: true, value: result }
     }
-    if (resolutionStale) {
+    if (!(await refreshIfStale())) {
       const result: ConsoleRuntimeSnapshotResult = {
         result: 'failed',
         source: 'simulator',

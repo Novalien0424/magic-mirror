@@ -498,13 +498,24 @@ function createWindow(kind: MirrorWindowKind): BrowserWindow {
       reportMainDegradation('app', 'renderer_unresponsive', 'renderer_heartbeat_timeout')
       win.webContents.forcefullyCrashRenderer()
     })
-    const heartbeat = (event: Electron.IpcMainEvent): void => {
-      if (event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame) health.beat()
+    const fromMirror = (event: Electron.IpcMainEvent): boolean => event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame
+    const heartbeat = (event: Electron.IpcMainEvent): void => { if (fromMirror(event)) health.beat() }
+    // A latched render error keeps the preload heartbeat alive; recover it like a hang.
+    let boundaryFailed = false
+    const boundaryFailure = (event: Electron.IpcMainEvent): void => {
+      if (!fromMirror(event) || boundaryFailed || shutdownStarted || win.isDestroyed() || windows.get(kind) !== win) return
+      boundaryFailed = true
+      reportMainDegradation('app', 'renderer_failed', 'renderer_boundary_failed')
+      win.webContents.forcefullyCrashRenderer()
     }
     ipcMain.on('mirror:heartbeat', heartbeat)
+    ipcMain.on('mirror:boundary-failed', boundaryFailure)
     const timer = setInterval(() => health.check(), 5000)
     timer.unref()
-    win.once('closed', () => { clearInterval(timer); ipcMain.removeListener('mirror:heartbeat', heartbeat) })
+    win.once('closed', () => {
+      clearInterval(timer)
+      ipcMain.removeListener('mirror:heartbeat', heartbeat); ipcMain.removeListener('mirror:boundary-failed', boundaryFailure)
+    })
   }
   boot.loaded[kind] = false
   if (kind === 'mirror') {

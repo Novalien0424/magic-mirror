@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { mayRecoverWebglContext, WEBGL_CONTEXT_RECOVERY_WINDOW_MS } from '../../src/renderer/avatar/context-recovery'
 
 const root = resolve(import.meta.dirname, '..', '..')
 
@@ -35,6 +36,17 @@ describe('portrait visitor avatar component', () => {
     expect(component).toContain('role="status"')
     expect(component).toContain('avatar-stage__fallback')
     expect(component).toContain('forceFallback')
+  })
+
+  it('recovers a lost WebGL context again after a healthy window, not for a repeated loss inside it', () => {
+    expect(mayRecoverWebglContext(null, 5)).toBe(true)
+    expect(mayRecoverWebglContext(1_000, 1_000 + WEBGL_CONTEXT_RECOVERY_WINDOW_MS - 1)).toBe(false)
+    expect(mayRecoverWebglContext(1_000, 1_000 + WEBGL_CONTEXT_RECOVERY_WINDOW_MS)).toBe(true)
+    expect(WEBGL_CONTEXT_RECOVERY_WINDOW_MS).toBe(10 * 60_000)
+    const component = read('src/renderer/avatar/AvatarCanvas.tsx')
+    expect(component).toContain("event.reason === 'avatar_webgl_context_lost' && mayRecoverWebglContext(contextRecoveredAt.current, performance.now())")
+    expect(component).toContain('setContextRecovery(attempt => attempt + 1)')
+    expect(component).not.toContain('Math.min(1, attempt + 1)')
   })
 
   it('serializes model replacement and clears the retired rig mask pool', () => {

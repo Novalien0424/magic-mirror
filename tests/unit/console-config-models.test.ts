@@ -349,6 +349,8 @@ interface ControllerOverrides extends MemoryHarnessOptions {
   readonly validateSceneAssets?: (config: MirrorConfig) => Promise<boolean>
   readonly developerMode?: boolean
   readonly refreshFails?: boolean
+  /** Fails only the first N refresh calls (a transient Main refresh failure). */
+  readonly refreshFailures?: number
   readonly validateWakeConfig?: (wake: MirrorConfig['wake']) => boolean | PromiseLike<boolean>
   readonly mockDraftProbe?: () => DraftProbeResult | PromiseLike<DraftProbeResult>
 }
@@ -367,7 +369,7 @@ function makeController(overrides: ControllerOverrides = {}): ControllerHarness 
     getModelSettings: () => resolution,
     refreshConfig: async () => {
       harness.metrics.refreshCalls += 1
-      if (overrides.refreshFails === true) {
+      if (overrides.refreshFails === true || harness.metrics.refreshCalls <= (overrides.refreshFailures ?? 0)) {
         return { ok: false, error: 'console_config_refresh_failed', reason: 'cause=refresh_failed' }
       }
       const slots = await harness.service.read()
@@ -1100,6 +1102,49 @@ describe('Phase 0 Task 9B Gate 9B.1 Config + Models controller RED contract', ()
     expectEvent(failedRefresh.events, 'config_refresh_failed', 'cause=refresh_failed')
     expectNoSensitiveOutput({ failedPublish, refreshResult, failedEvents: failedService.events, refreshEvents: failedRefresh.events })
     expectMetadataOnly([...failedService.events, ...failedRefresh.events])
+  })
+
+  it('re-attempts a transiently failed Main refresh on the next guarded call so Publish works again', async () => {
+    const harness = makeController({ refreshFailures: 2 })
+    await harness.controller.testDraft()
+    const failed = await harness.controller.publish(diffConfirmation(await readDiff(harness.controller, 'publish')))
+    expect(failed).toEqual({ ok: false, error: 'console_config_refresh_failed', reason: 'cause=refresh_failed' })
+    expect(harness.metrics.refreshCalls).toBe(2)
+    const published = await activeRevision(harness)
+    expect(published).toBeGreaterThan(7)
+
+    const models = await harness.controller.getModels()
+    expect(models).toMatchObject({ ok: true })
+    if (models.ok) expect(models.value.cards.every((card) => card.publishedActive.configVersion === published)).toBe(true)
+    expect(harness.metrics.refreshCalls).toBe(3)
+    expectEvent(harness.events, 'config_refresh_recovered', 'cause=refresh_retried')
+
+    const base = await harness.service.read()
+    expect(await harness.controller.saveDraft(safeDraftInput({ ...base.draft, idleSeconds: 303 }))).toMatchObject({ ok: true })
+    expect(await harness.controller.testDraft()).toMatchObject({ ok: true, value: { result: 'mock_passed' } })
+    const republished = await harness.controller.publish(diffConfirmation(await readDiff(harness.controller, 'publish')))
+    expect(republished).toMatchObject({ ok: true, value: { active: { idleSeconds: 303 } } })
+    expect(await activeRevision(harness)).toBeGreaterThan(published)
+    expect(harness.metrics.refreshCalls).toBe(4)
+    expectMetadataOnly(harness.events)
+  })
+
+  it('keeps refusing every guarded call with the same reason while Main refresh keeps failing', async () => {
+    const harness = makeController({ refreshFails: true })
+    await harness.controller.testDraft()
+    await harness.controller.publish(diffConfirmation(await readDiff(harness.controller, 'publish')))
+    const refusal = { ok: false, error: 'console_config_refresh_failed', reason: 'cause=refresh_failed' }
+    const calls = harness.metrics.refreshCalls
+    expect(await harness.controller.getModels()).toEqual(refusal)
+    expect(await harness.controller.testDraft()).toEqual(refusal)
+    expect(await harness.controller.publish(diffConfirmation(await readDiff(harness.controller, 'publish')))).toEqual(refusal)
+    expect(await harness.controller.rollback(diffConfirmation(await readDiff(harness.controller, 'rollback')))).toEqual(refusal)
+    expect(await harness.controller.createNextRuntimeSnapshots()).toEqual({ ok: true,
+      value: { result: 'failed', source: 'simulator', reason: 'cause=refresh_failed' } })
+    expect(harness.metrics.refreshCalls).toBe(calls + 5)
+    expect(harness.metrics.rollbackCalls).toBe(0)
+    expect(harness.events.some((event) => event.event === 'config_refresh_recovered')).toBe(false)
+    expectMetadataOnly(harness.events)
   })
 
   it('gates explicit next snapshots on Developer Mode and preserves immutable current evidence', async () => {

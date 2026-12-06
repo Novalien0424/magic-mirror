@@ -91,13 +91,20 @@ export async function runMediaSkillQa(input: Phase4QaInput): Promise<Phase4QaRes
     return !s.active && s.hidden === 'false' && s.opacity === 1 && s.avatarVisible && s.video === null && s.image === null && (!s.music || s.music.paused)
   }
   const loopBoundary = async (kind: 'video' | 'music') => {
-    await wait(async () => input.runtime.snapshot().lifecycle === 'dormant' && input.runtime.snapshot().realtimeSessionId === null && (await state()).active)
+    // A Dormant music loop keeps the Dormant presentation (11-07), so its exit fade must finish
+    // before the avatar is judged: shown again, or fully hidden in reflective mode.
+    const avatarAsExpected = (s: MediaQaState) => s.mode === 'reflective' ? !s.avatarVisible : s.avatarVisible
+    await wait(async () => {
+      const s = await state()
+      return input.runtime.snapshot().lifecycle === 'dormant' && input.runtime.snapshot().realtimeSessionId === null && s.active
+        && (kind === 'video' || s.phase === 'asleep' && avatarAsExpected(s))
+    })
     let previous = -1, crossed = false, firstFrames = -1
     await wait(async () => {
       const snapshot = input.runtime.snapshot(), s = await state(), media = s[kind]
       if (snapshot.lifecycle !== 'dormant' || snapshot.realtimeSessionId !== null || !s.active
         || !media || !media.loop || media.paused
-        || (kind === 'video' ? s.hidden !== 'true' || s.opacity !== 0 : !s.avatarVisible || s.opacity !== 1)) {
+        || (kind === 'video' ? s.hidden !== 'true' || s.opacity !== 0 : !avatarAsExpected(s) || s.opacity !== 1)) {
         throw Error(`media_qa_dormant_loop_lost_${snapshot.lifecycle}_${s.active}_${s.hidden}_${s.opacity}_${media?.loop}_${media?.paused}_${media?.ready}`)
       }
       // The loop's seek can temporarily drop readyState. Require advancing

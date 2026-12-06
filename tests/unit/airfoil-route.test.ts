@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { AIRFOIL_LOCAL_ID, AIRFOIL_SOURCE, AIRPLAY_DISCOVERY_RETRY_MS, AIRPLAY_KNOWN_MS, AIRPLAY_START_WAIT_MS, airfoilKind, createAirfoilRoute, parseAirfoilSpeakers } from '../../src/main/airfoil-route'
 import { parseSpeakerLevels } from '../../src/main/speaker-levels'
@@ -338,6 +341,25 @@ describe('Airfoil venue route', () => {
     await createAirfoilRoute({ flagPath: '/flag', report, degraded: vi.fn(), run, installed: () => false }).start()
     expect(report).toHaveBeenCalledWith('music_output_airfoil_not_installed')
     expect(run).not.toHaveBeenCalled()
+  })
+
+  it('starts from state files holding null, an array, truncated JSON or an object, and saves valid state', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'airfoil-state-')), edifier = 'AABBCC001133@EDIFIER M330 Ⅱ 1133'
+    const airplayFile = join(dir, 'airplay-speakers.json')
+    try {
+      for (const contents of ['null', '[]', `{"${edifier}": 17`, JSON.stringify({ [edifier]: Date.now() })]) {
+        writeFileSync(airplayFile, contents)
+        writeFileSync(join(dir, 'bluetooth-settle.json'), contents)
+        const airfoil = fakeAirfoil(), report = vi.fn(), degraded = vi.fn()
+        const route = createAirfoilRoute({ flagPath: join(dir, 'flag'), report, degraded, run: airfoil.run, launch: async () => {},
+          installed: () => true, writeFlag: async () => {}, pollMs: 5 })
+        await expect(route.start()).resolves.toBeUndefined()
+        await vi.waitFor(() => expect(report).toHaveBeenCalledWith('music_output_airfoil_ready', { speakers: 3, airplay: 1, bluetooth: 1 }))
+        await vi.waitFor(() => expect(Object.keys(JSON.parse(readFileSync(airplayFile, 'utf8')) as object)).toEqual([edifier]))
+        route.stop()
+        expect(degraded).not.toHaveBeenCalled()
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 })
 

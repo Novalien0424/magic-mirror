@@ -8,6 +8,7 @@ import type {
   CubismAvatarRenderer,
 } from './cubism-avatar'
 import { computePortraitLayout, type PortraitLayout } from './portrait-layout'
+import { mayRecoverWebglContext } from './context-recovery'
 
 export interface AvatarCanvasProps {
   readonly preview?: boolean
@@ -50,6 +51,7 @@ export function AvatarCanvas({
   const [loadFailed, setLoadFailed] = useState(false)
   const [ready, setReady] = useState(false)
   const [contextRecovery, setContextRecovery] = useState(0)
+  const contextRecoveredAt = useRef<number | null>(null)
   const fallback = loadFailed || forceFallback
   const wasLandscape = useRef(false)
 
@@ -94,7 +96,10 @@ export function AvatarCanvas({
             if (!mounted) return
             onEvent(event)
             if (event.status === 'failed') setLoadFailed(true)
-            if (event.reason === 'avatar_webgl_context_lost') setContextRecovery(attempt => Math.min(1, attempt + 1))
+            if (event.reason === 'avatar_webgl_context_lost' && mayRecoverWebglContext(contextRecoveredAt.current, performance.now())) {
+              contextRecoveredAt.current = performance.now()
+              setContextRecovery(attempt => attempt + 1)
+            }
           },
           metricsSink: (metrics) => {
             if (mounted) onMetrics(metrics)

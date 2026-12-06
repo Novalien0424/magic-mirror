@@ -153,6 +153,8 @@ Main (`src/main/airfoil-route.ts`) launches Airfoil, sets the source, connects a
 reconnects speakers every 10 s, keeps AirPlay speakers at the Jabra's level, and writes
 `ops/music-device/airfoil-route` only once the Jabra is connected; the music-loop helpers
 then wrap only the music device (the public "Magic Mirror Speakers" default output stays).
+If anything removes that public device (12-06: a second `music-loop --shared-output`), the
+helper rebuilds it within a second (`music_output_shared_lost`, then `shared_ready`).
 Without Airfoil the flag goes and the direct group below returns (Edifier silent;
 `MUSIC_OUTPUT music_output_airfoil_*` reason). An Edifier not playing for 30 s is reported once
 per case: `music_output_airplay_unreachable` (none plays; listed, not connecting), `_not_found`
@@ -174,7 +176,9 @@ Bonjour group replies, so both Edifiers vanished although healthy. A new Wi-Fi a
   LaunchDaemon `com.magicmirror.net-watch`, every 5 min, log
   `/Library/Logs/MagicMirror/net-watch.log` (`state=ok|blind|quiet|offline`, roam count at the
   onset). With `--heal` it turns Wi-Fi off and on when `blind`, only while Electron is not
-  running, at most hourly (`heal=wifi_rejoined result=`).
+  running, at most hourly (`heal=wifi_rejoined result=`). Since 12-06 it reads the power back
+  after turning it on (three tries, `heal=wifi_power_on_failed`), and a later run that finds no
+  LAN address and the healed port off turns it on again (`restore=wifi_power`).
 - By hand: `curl http://<ip>:7000/info` for each speaker, then
   `"/Library/Application Support/MagicMirror/net-watch" --once --state /tmp/nw.json`.
 - Second Edifier `621E`: Airfoil offset −0.130 s (11-14, 6–13 ms behind `8D58`); measure with
@@ -380,9 +384,10 @@ play audio (the Airfoil route leaves the TV out); TV power remains unchanged.
 START, STUDIO, VIDEO LOOP, DANCE FLOOR, DESKTOP and Return to Avatar release MusicLoop before
 changing modes. CONSOLE preserves it and shows status. **STOP ends it through the
 same Main shutdown as all other modes**, destroys its temporary audio route,
-sleeps TV, keeps HDMI black and restores every external CoreAudio speaker to its normal level. A queued STOP interrupts a
-pending MusicLoop, Dance or VIDEO LOOP start wait (logged `music_cancelled`, `dance_cancelled` or
-`loop_cancelled`, no chime). No separate restart service is installed.
+sleeps TV, keeps HDMI black and restores every external CoreAudio speaker to its normal level. A queued STOP interrupts
+any mode key's wait for Main (MusicLoop, Dance and VIDEO LOOP log `music_cancelled`, `dance_cancelled` or
+`loop_cancelled`; since 12-06 also START, STUDIO, CONSOLE and DESKTOP, logged `<action>_mode_failed` with
+`modeReason=operator_command_cancelled`; no chime). No separate restart service is installed.
 
 [Initial delivery](../../docs/testing/music-loop-2026-10-26.md) ·
 [Download follow-up, checks and limits](../../docs/testing/music-loop-downloads-2026-10-26.md).
@@ -452,10 +457,13 @@ physical MUSIC LOOP press. `~/Library/Logs/MagicMirror/deck.log` records
 (`showInactive`, 11-01); that no longer decides the page.
 [Evidence](../../docs/testing/stream-deck-page-2026-11-14.md).
 
-**Rapid presses.** The eight mode keys run one at a time; the same mode key within 3 s of its
-last accepted press is dropped (`debounced` in `button.log`), and a repeated MUSIC LOOP, DANCE
-FLOOR or folder key keeps what plays. Different mode keys pressed quickly all run in order, so
-the last one decides. VOL± and PREV/NEXT count every press.
+**Rapid presses.** The eight mode keys run one at a time; a direct repeat of the last successful
+key within 3 s is dropped (`debounced` in `button.log`), and a repeated MUSIC LOOP, DANCE
+FLOOR or folder key keeps what plays. Different mode keys pressed quickly run in order, so
+the last one decides; STOP always wins: keys still waiting before a STOP are dropped
+(`superseded_by_stop`, no chime), and a key that ran without success no longer makes the next
+STOP count as a repeat (12-06: STOP, MUSIC LOOP, STOP within 3 s left the app running). A key
+older than 120 s is dropped with the failure chime (`expired`). VOL± and PREV/NEXT count every press.
 
 ## Reinstall the local controls
 

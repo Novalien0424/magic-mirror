@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 import {
   MIRROR_STATE_COPY,
@@ -513,6 +515,30 @@ describe('Mirror ErrorBoundary stable failure contract', () => {
     expect(encoded).not.toContain('render_exception')
     expect(encoded).not.toContain(RAW_ERROR_MESSAGE)
     expect(encoded).not.toContain(RAW_ERROR_STACK)
+  })
+
+  it('hands only the mirror boundary failure to Main as a payload-free recovery request', async () => {
+    const sends: Array<{ channel: string; payload: unknown[] }> = []
+    let exposedBridge: Record<string, unknown> | undefined
+    vi.resetModules()
+    vi.doMock('electron', () => ({
+      contextBridge: { exposeInMainWorld: (_name: string, bridge: Record<string, unknown>) => { exposedBridge = bridge } },
+      ipcRenderer: { invoke: () => Promise.resolve(undefined), on: () => undefined, removeListener: () => undefined,
+        send: (channel: string, ...payload: unknown[]) => sends.push({ channel, payload }) },
+    }))
+    try {
+      await import('../../src/preload/mirror')
+      ;(exposedBridge as { reportBoundaryFailure(): void }).reportBoundaryFailure()
+      expect(sends).toEqual([{ channel: 'mirror:boundary-failed', payload: [] }])
+    } finally {
+      vi.doUnmock('electron')
+      vi.resetModules()
+    }
+    const mirrorEntry = readFileSync(resolve(import.meta.dirname, '../../src/renderer/mirror/main.tsx'), 'utf8')
+    expect(mirrorEntry).toContain('<ErrorBoundary label="mirror" onFailure={reportBoundaryFailure}>')
+    expect(mirrorEntry).toContain('bridge.reportBoundaryFailure?.()')
+    // The Console keeps its own latched fault screen.
+    expect(readFileSync(resolve(import.meta.dirname, '../../src/renderer/console/main.tsx'), 'utf8')).not.toContain('reportBoundaryFailure')
   })
 })
 

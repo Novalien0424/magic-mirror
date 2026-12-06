@@ -419,6 +419,10 @@ final class SharedOutput {
     if built && nextPhysical != physical { matchJoined(physical, nextPhysical) }
     physical = nextPhysical
     reportLevel()
+    // Another process or a coreaudiod restart can remove the public device while the outputs stay
+    // the same (2026-12-06: a second helper started by a test run did). The default output then
+    // falls back to the Jabra and renderer music leaves the other speakers, so rebuild it.
+    if built && device != 0 && deviceID(SharedOutput.uid) != device { device = 0; built = false; emit("shared_lost") }
     let next = outputs()
     if built && next == route { reportDefault(); return }
     destroy(); route = next; built = true; defaultTarget = 0; defaultReported = false

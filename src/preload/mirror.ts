@@ -57,6 +57,7 @@ const REPORT_REALTIME_RUNTIME_OUTCOME_CHANNEL = 'mirror:report-realtime-runtime-
 const REPORT_REALTIME_FAILURE_CHANNEL = 'mirror:report-realtime-failure' as const
 const REPORT_REALTIME_METADATA_CHANNEL = 'mirror:report-realtime-metadata' as const
 const SLEEP_REQUEST_CHANNEL = 'mirror:sleep-request' as const
+const BOUNDARY_FAILED_CHANNEL = 'mirror:boundary-failed' as const
 const AVATAR_CONTROL_CHANNEL = 'mirror:avatar-control' as const
 const REPORT_AVATAR_RUNTIME_CHANNEL = 'mirror:report-avatar-runtime' as const
 const REPORT_SCENE_ACTION_CHANNEL = 'mirror:report-scene-action' as const
@@ -566,6 +567,10 @@ const bridge: MirrorBridge = {
 
   requestSleep(): void {
     ipcRenderer.send(SLEEP_REQUEST_CHANNEL)
+  },
+
+  reportBoundaryFailure(): void {
+    ipcRenderer.send(BOUNDARY_FAILED_CHANNEL)
   },
 
   async captureCamera(identity) {

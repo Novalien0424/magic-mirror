@@ -160,10 +160,6 @@ export function parseQueuedRequest(text) {
   } catch { return null }
 }
 
-/** Mode starts a queued STOP abandons instead of waiting up to the command deadline; the STOP's
- * own shutdown then ends the pending start in Main. */
-export const STOP_CANCELS = ['music_loop', 'dance_floor', 'play_loop']
-
 /** True while a fresh STOP press waits in the button queue. */
 export function stopQueued(queue, now = Date.now()) {
   return readdirSync(queue).filter(n => /^\d+-\d+\.json$/.test(n)).some(name => {
@@ -172,6 +168,29 @@ export function stopQueued(queue, now = Date.now()) {
       return next?.action === 'stop' && now - next.at <= 120000
     } catch { return false }
   })
+}
+
+/** Chimes of the success outcomes; any other outcome is a failure (Basso) unless buttonChime mutes it. */
+export const BUTTON_SOUNDS = Object.freeze({ started: 'Glass', already_on: 'Pop', loop_playing: 'Glass', music_preparing: 'Pop', dance_preparing: 'Pop', studio_ready: 'Glass', console_shown: 'Pop', desktop_shown: 'Pop', stopped: 'Tink', already_off: 'Pop', stopped_forced: 'Sosumi' })
+const NO_PRESS = Object.freeze({ action: '', at: 0 })
+
+/** Why a dequeued press is dropped before it runs, or null to run it. `previous` is the debounce
+ * reference from debounceAfter, so only a direct repeat of the last successful press is debounced. */
+export function dropReason(request, previous, now = Date.now(), stopWaiting = false) {
+  // Files run in name order, so a waiting STOP was pressed later and would end whatever this starts.
+  if (request.action !== 'stop' && stopWaiting) return 'superseded_by_stop'
+  if (now - request.at > 120000) return 'expired'
+  return request.action === previous.action && request.at >= previous.at && request.at - previous.at < 3000 ? 'debounced' : null
+}
+
+/** Debounce reference after a press ran: that press when it succeeded, otherwise none, so STOP,
+ * a failed or cancelled mode press, STOP runs the second STOP too. */
+export const debounceAfter = (request, outcome) => Object.hasOwn(BUTTON_SOUNDS, outcome) ? { action: request.action, at: request.at } : NO_PRESS
+
+/** Silent for a press dropped or cancelled in favour of a later one; Basso for every failure, including `expired`. */
+export function buttonChime(outcome, modeReason) {
+  if (['debounced', 'superseded_by_stop'].includes(outcome) || modeReason === 'operator_command_cancelled') return null
+  return BUTTON_SOUNDS[outcome] ?? 'Basso'
 }
 
 /** Fixed launchd/process IO, shared with the bounded native STOP check. */
@@ -249,8 +268,10 @@ if (process.argv[1] && resolve(process.argv[1]) === file) {
     if (process.env.MIRROR_BUTTON_WORKER_LOCK !== '1') throw Error('raven_button_worker_requires_lock')
     let release
     const io = createButtonIo()
-    const sounds = { started: 'Glass', already_on: 'Pop', loop_playing: 'Glass', music_preparing: 'Pop', dance_preparing: 'Pop', studio_ready: 'Glass', console_shown: 'Pop', desktop_shown: 'Pop', stopped: 'Tink', already_off: 'Pop', stopped_forced: 'Sosumi' }
-    const feedback = outcome => createStopStateIo().chime(sounds[outcome] ?? 'Basso', () => record('press', 'feedback_unavailable'))
+    const feedback = (outcome, modeReason) => {
+      const sound = buttonChime(outcome, modeReason)
+      if (sound) createStopStateIo().chime(sound, () => record('press', 'feedback_unavailable'))
+    }
     try {
       // A physical press must never take over somebody else's active QA.
       try { release = acquireElectronOwner('raven-button') } catch {
@@ -259,7 +280,7 @@ if (process.argv[1] && resolve(process.argv[1]) === file) {
         process.exitCode = 1
       }
       const lastPress = join(root, 'last-press.json')
-      let previous = { action: '', at: 0 }
+      let previous = NO_PRESS
       try {
         const saved = JSON.parse(readFileSync(lastPress, 'utf8'))
         if (['start', 'stop', 'loop', 'console', 'studio', 'desktop', 'music', 'dance'].includes(saved.action) && Number.isFinite(saved.at)) previous = saved
@@ -270,16 +291,17 @@ if (process.argv[1] && resolve(process.argv[1]) === file) {
         const path = join(queue, name), text = readFileSync(path, 'utf8'); rmSync(path)
         const request = parseQueuedRequest(text)
         if (!request) { record('press', 'request_invalid'); continue }
-        if (Date.now() - request.at > 120000) { record(request.action, 'expired'); continue }
-        if (request.action === previous.action && request.at >= previous.at && request.at - previous.at < 3000) { record(request.action, 'debounced'); continue }
+        const dropped = dropReason(request, previous, Date.now(), request.action !== 'stop' && stopQueued(queue))
+        if (dropped) { record(request.action, dropped); feedback(dropped); continue }
         const result = await operateMirrorControl(request.action, {
           ...createStopStateIo(),
           app: action => operateButton(action, io),
           tv: action => operateTv(action, createTvIo((step, outcome) => record('tv', outcome, { step }))),
           ready: () => waitForMirrorReady(io),
-          // Let a queued STOP reach Main even while a cold MusicLoop file or loop video is
-          // preparing. The normal STOP path owns shutdown; no extra kill owner.
-          mode: action => sendOperatorCommand(action, { ...createOperatorIo(), cancelled: () => STOP_CANCELS.includes(action) && stopQueued(queue) }),
+          // A queued STOP ends every mode's acknowledgement wait (a cold MusicLoop file, a loop video,
+          // a Main that does not answer); Main drops an unread request and expires an orphan reply,
+          // and the STOP's normal shutdown ends a request already started. No extra kill owner.
+          mode: action => sendOperatorCommand(action, { ...createOperatorIo(), cancelled: () => stopQueued(queue) }),
           mouse: async action => {
             const mouse = await operateMouse(action, createMouseIo((step, outcome) => record('mouse', outcome, { step })))
             if (action === 'start' && mouse === 'mouse_started') {
@@ -292,13 +314,15 @@ if (process.argv[1] && resolve(process.argv[1]) === file) {
         })
         const { outcome, ...details } = result
         record(request.action, outcome, details)
-        if (Object.hasOwn(sounds, outcome)) {
-          previous = request
+        // Persist a cleared reference too, so a later worker cannot debounce across this press.
+        const next = debounceAfter(request, outcome)
+        if (next !== previous) {
+          previous = next
           writeFileSync(lastPress + '.tmp', JSON.stringify(previous), { mode: 0o600 })
           renameSync(lastPress + '.tmp', lastPress)
         }
-        // A STOP that cancels a pending MusicLoop/Dance/VIDEO LOOP start is not a failure: no chime.
-        if (!['music_cancelled', 'dance_cancelled', 'loop_cancelled'].includes(outcome)) feedback(outcome)
+        // A mode press a queued STOP cancelled is not a failure: no chime.
+        feedback(outcome, details.modeReason)
       }
     } catch { record('press', 'helper_failed'); process.exitCode = 1 }
     finally {

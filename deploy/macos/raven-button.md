@@ -2,8 +2,9 @@
 
 The helper operates the existing user LaunchAgent
 `gui/$(id -u)/com.magicmirror.launchagent`. It serializes the eight mode keys'
-requests (start/stop/loop/console/studio/desktop/music/dance), debounces successful
-repeated actions for three seconds, and holds the shared Electron operation lease.
+requests (start/stop/loop/console/studio/desktop/music/dance), debounces a direct repeat of
+the last successful action for three seconds (a press that ran in between without success
+clears it), and holds the shared Electron operation lease.
 An active QA owner rejects a queued request with `electron_owner_busy`; it never
 takes over that owner's app. VOL± and the Music page keys act at once, outside the
 queue and the lease (below). Launchd remains the
@@ -49,10 +50,14 @@ at once and exit 1 on failure. Completion is reported through the
 metadata-only log and quiet system sounds played on the alert output (the Jabra) only,
 never on every speaker (`stop-state --chime`): Glass for started/loop playing/`studio_ready`; Pop for Console or Desktop shown,
 MusicLoop/Dance preparing and already on/off; Tink for clean stop, Sosumi for a
-forced stop, Basso for failure/busy; a cancelled MusicLoop/Dance start plays nothing.
+forced stop, Basso for failure/busy/`expired`; a press a queued STOP cancelled or
+superseded plays nothing.
 Requests are published atomically and processed in order. A stop followed by a
-start stays ordered. Requests older than 120 seconds are dropped with `expired`,
-leaving room for a forced app stop plus the bounded TV operation ahead of them.
+start stays ordered. A queued STOP ends any mode press's acknowledgement wait
+(`modeReason=operator_command_cancelled`), and presses still waiting before it are dropped
+with `superseded_by_stop`, so a STOP never waits behind failing presses. Requests older than
+120 seconds are dropped with `expired`, leaving room for a forced app stop plus the bounded
+TV operation ahead of them.
 
 ## Behavior and limits
 
@@ -118,7 +123,8 @@ operator supplies files through shared `MusicLoop`, never a command argument.
 A queued STOP cancels this command's
 acknowledgement wait within a poll interval, allowing ordinary global shutdown to
 cancel a cloud preparation. A cancelled MusicLoop, Dance or VIDEO LOOP start logs `music_cancelled`,
-`dance_cancelled` or `loop_cancelled` and plays no chime. Main releases the
+`dance_cancelled` or `loop_cancelled` and plays no chime; a cancelled START, STUDIO, CONSOLE or
+DESKTOP logs `<action>_mode_failed` with that `modeReason`, also without a chime or TV wake. Main releases the
 native child on mode change/quit; stdin EOF and parent loss also release it.
 
 ### Main acknowledgement mailbox

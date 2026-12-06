@@ -904,6 +904,19 @@ function makeMainIndexHarness(options: {
     const actual = await importOriginal<typeof import('../../src/main/memory/repository')>()
     return { ...actual, createMemoryRepository: actual.unavailableMemoryRepository }
   })
+  // Main's real speaker helpers act on the venue Mac: a run beside the live app removed its
+  // "Magic Mirror Speakers" device and asked Airfoil for its speakers (2026-12-06).
+  vi.doMock('../../src/main/shared-music-output', () => ({
+    createSharedMusicOutput: () => ({ start: vi.fn(), ready: async () => undefined, stop: vi.fn() }),
+  }))
+  vi.doMock('../../src/main/airfoil-route', async importOriginal => ({
+    ...await importOriginal<typeof import('../../src/main/airfoil-route')>(),
+    createAirfoilRoute: () => ({ start: async () => undefined, setLevel: vi.fn(), stop: vi.fn(), isActive: () => false,
+      ready: async () => 'direct' as const, refreshLocal: vi.fn() }),
+  }))
+  vi.doMock('../../src/main/airplay-bonjour', () => ({
+    createAirplayProxy: () => ({ refresh: async () => ({ speakers: 0, blind: false, proxied: 0 }), active: () => false, reap: vi.fn(), stop: vi.fn() }),
+  }))
   vi.doMock('../../src/main/display-sleep-blocker', () => ({
     createDisplaySleepBlocker: () => ({ start: vi.fn(), stop: vi.fn() }),
   }))
@@ -937,6 +950,7 @@ function makeMainIndexHarness(options: {
     windows,
     loadWakeModelPackage,
     memoryReports,
+    ipcMain: electron.ipcMain,
   }
 }
 
@@ -964,7 +978,7 @@ describe('second audit Main integration with mocked Electron only', () => {
     const harness = makeMainIndexHarness({ ...options, userData })
     const restoreResourcesPath = defineSyntheticResourcesPath()
     const processEvents: EventEmitter = process
-    const fatalListeners = new Map(['uncaughtException', 'unhandledRejection'].map(event => [event, new Set(processEvents.listeners(event))]))
+    const fatalListeners = new Map(['uncaughtException', 'unhandledRejection', 'SIGTERM'].map(event => [event, new Set(processEvents.listeners(event))]))
     const close = async () => {
       harness.appHandlers.get('will-quit')?.({ preventDefault() {} })
       harness.deferredShutdown.resolve()
@@ -1097,6 +1111,28 @@ describe('second audit Main integration with mocked Electron only', () => {
       expect(h.runtime.telemetry.emit).toHaveBeenCalledWith(expect.objectContaining({
         module: 'memory', status: 'degraded', reason: 'memory_control_phrases_unavailable' }))
       expect(h.runtime.setMemoryRuntimeStatus).not.toHaveBeenCalled()
+    } finally { await h.close() }
+  })
+
+  it('hands one latched mirror boundary failure to renderer recovery, only from the mirror main frame', async () => {
+    vi.useFakeTimers()
+    const h = await prepare()
+    try {
+      await import('../../src/main/index')
+      await flushMicrotasks()
+      const mirror = h.windows[0] as unknown as { webContents: { forcefullyCrashRenderer: ReturnType<typeof vi.fn>; mainFrame?: unknown } }
+      const boundaryFailed = h.ipcMain.on.mock.calls.find(([channel]) => channel === 'mirror:boundary-failed')?.[1] as (event: unknown) => void
+      expect(boundaryFailed).toEqual(expect.any(Function))
+      boundaryFailed({ sender: {}, senderFrame: mirror.webContents.mainFrame })
+      boundaryFailed({ sender: mirror.webContents, senderFrame: {} })
+      expect(mirror.webContents.forcefullyCrashRenderer).not.toHaveBeenCalled()
+      boundaryFailed({ sender: mirror.webContents, senderFrame: mirror.webContents.mainFrame })
+      boundaryFailed({ sender: mirror.webContents, senderFrame: mirror.webContents.mainFrame })
+      // The forced crash reaches render-process-gone: recreate once, then exit 1.
+      expect(mirror.webContents.forcefullyCrashRenderer).toHaveBeenCalledOnce()
+      expect(h.runtime.telemetry.emit).toHaveBeenCalledWith(expect.objectContaining({
+        module: 'app', event: 'renderer_failed', status: 'degraded', reason: 'renderer_boundary_failed' }))
+      expect(h.app.exit).not.toHaveBeenCalled()
     } finally { await h.close() }
   })
 })

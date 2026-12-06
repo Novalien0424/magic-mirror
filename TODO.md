@@ -156,6 +156,28 @@ rulings. Historical failures remain in linked reports, even when later repaired.
   separate router from Mac; (3) prevention: wired LAN for the Mac (needs a second adapter) or off
   the 6 GHz multi-link network. 12-06: the fault has recurred 17 times since 11-21, each after
   two roams 10 minutes apart; the watch healed each while the app was stopped. [Investigation](docs/testing/sound-system-2026-11-14.md).
+- [ ] **Audit 12-06: findings not fixed.** Eleven were fixed
+  ([record](docs/testing/audit-fixes-2026-12-06.md)); these were read and left:
+  - Robustness: the wake worker process has no `'error'` listener (`index.ts`, where the
+    worker is forked); a loop key can wait without limit behind an unanswered microphone
+    permission prompt (`suspendAvatar`); memory stays off until restart after a slow embedding
+    worker shutdown (`memory/repository.ts`, `embedding.ts`); the indexer stops at its first
+    embedding error (`memory/indexer.ts`); the VOL±/PREV/NEXT applets can show a blocking
+    alert on exit 1 (`install-stream-deck-controls.sh`); the Stream Deck "▶" mark stays after
+    STOP; the default menu can close or reload the mirror window; telemetry closes at the
+    start of shutdown; `operator-control.ts` does not re-arm its file watcher after an error;
+    audio outputs are not rerouted when only the microphone changes
+    (`renderer/audio-devices.ts`); `prepare-memory-embedding.mjs` can leave a stale lock.
+  - Efficiency: the avatar draws at 60 fps while Dormant music plays; `LoopVideoPanel`
+    re-renders the Console every second; TV presence spawns a check about every 3 s during
+    music with the TV off; the 1.19 GB embedding model is hashed again at every cold start;
+    `config_recovered` repeats (18–24 per slot in one QA run); full `getConfig` for lookups; the
+    music Blob is retained; the Dance QA measurement loop runs in production.
+  - QA rates seen 12-06 (provider behaviour, not caused by the fixes): `--lifecycle-live`
+    3 of 7 pass across both builds (the model adds a line before the farewell);
+    `--memory-conversation` 1 of 3 (once the confirmation question failed its delivery check
+    and was not asked again in that visit; once a recall named one of two items).
+
 - [ ] **Edifier AirPlay freeze (12-06).** Ending an M330 II's session can freeze its AirPlay
   service for 120 s (firmware 55.0); STOP no longer ends sessions, so a START is clear of it.
   Open: (1) a newer Edifier firmware (owner, Edifier app) and a re-test of session ends;

@@ -112,7 +112,7 @@ describe('Scene transcript control boundary', () => {
     })
 
     expect(result).toMatchObject({ decision: 'stopped', result: 'stale' })
-    expect(h.bridge.stopScene).toHaveBeenCalledWith({ runId: 'scene-run-old', turnId: 'scene-turn-1' })
+    expect(h.bridge.stopScene).toHaveBeenCalledWith({ runId: 'scene-run-old', turnId: expect.stringMatching(/^scene-turn-/) })
     expect(h.bridge.triggerScene).not.toHaveBeenCalled()
     expect(h.interrupt).toHaveBeenCalledTimes(1)
   })
@@ -129,6 +129,22 @@ describe('Scene transcript control boundary', () => {
       decision: 'ignored', reason: 'duplicate_turn',
     })
     expect(h.bridge.triggerScene).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps fallback turn IDs unique across remounted controllers, inside Main\'s safe ID shape', async () => {
+    // Main remembers consumed turn IDs longer than one avatar mount lives.
+    const turnIds: string[] = []
+    for (let mount = 0; mount < 3; mount++) {
+      const h = harness()
+      for (let turn = 0; turn < 3; turn++) {
+        h.controller.handleInputItemCreated(`item-${turn}`)
+        await h.controller.handleCompletedTranscript({ itemId: `item-${turn}`, transcript: 'Begin the show', realtimeSessionId: 'session-one' })
+      }
+      turnIds.push(...h.bridge.triggerScene.mock.calls.map(call => (call as unknown as [{ turnId: string }])[0].turnId))
+    }
+    expect(turnIds).toHaveLength(9)
+    expect(new Set(turnIds).size).toBe(9)
+    for (const turnId of turnIds) expect(turnId).toMatch(/^[A-Za-z0-9._:-]{1,64}$/)
   })
 
   it('makes transcript and target absence visible without fuzzy fallback', async () => {

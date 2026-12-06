@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DEFAULT_SPEAKER_LEVELS, speakerTargetLevel, type SpeakerLevels } from './speaker-levels'
+const writeFileAtomic = require('write-file-atomic') as { sync(path: string, value: string): void }
 
 /**
  * Venue music through Airfoil (Rogue Amoeba). All music plays into the "Magic Mirror Music"
@@ -133,8 +134,12 @@ export function createAirfoilRoute(input: {
   const stateFile = (name: string) => {
     const path = join(dirname(input.flagPath), name)
     return {
-      load: () => { try { return JSON.parse(readFileSync(path, 'utf8')) as Record<string, number> } catch { return {} } },
-      save: (state: Record<string, number>) => { try { writeFileSync(path, JSON.stringify(state)) } catch { /* best effort */ } },
+      // A file holding null or an array would make start() reject, which Main treats as fatal.
+      load: (): Record<string, number> => { try {
+        const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
+        return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, number> : {}
+      } catch { return {} } },
+      save: (state: Record<string, number>) => { try { writeFileAtomic.sync(path, JSON.stringify(state)) } catch { /* best effort */ } },
     }
   }
   const settleState = input.settleState ?? stateFile('bluetooth-settle.json')

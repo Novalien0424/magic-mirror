@@ -2165,6 +2165,13 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
     if (identity === null) throw new RealtimeSessionUnavailableError()
 
     const broker = options.clientSecretBroker
+    // A transient failed refresh must not disable conversations until restart; the start deadline still bounds this wait.
+    if (broker !== undefined && resolvedModelSettings === null && configRefreshFailed) {
+      await retryFailedConfigRefreshForSession()
+      const retriedIdentity = currentRealtimeSessionIdentity()
+      if (runtimeStopped || retriedIdentity?.realtimeSessionId !== identity.realtimeSessionId
+        || retriedIdentity.sessionGeneration !== identity.sessionGeneration) throw new RealtimeSessionUnavailableError()
+    }
     const activeModelSettings = resolvedModelSettings?.active
     if (broker === undefined || activeModelSettings === undefined) {
       throw new Error('realtime_client_secret_unavailable')
@@ -2858,8 +2865,27 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
     return emitRealtimeRuntimeResult('rollover', dispatchResult.status, dispatchResult.reason)
   }
 
-  async function refreshConfig(): Promise<ConsoleConfigRefreshResult> {
+  let configRefresh: Promise<ConsoleConfigRefreshResult> | null = null
+  let configRefreshFailed = false
+  // One refresh at a time; a later caller queues behind the in-flight one so it reads after its own write.
+  function refreshConfig(): Promise<ConsoleConfigRefreshResult> {
+    const next = configRefresh ? configRefresh.then(refreshConfigNow, refreshConfigNow) : refreshConfigNow()
+    configRefresh = next
+    const settle = (): void => { if (configRefresh === next) configRefresh = null }
+    void next.then(settle, settle)
+    return next
+  }
+
+  async function retryFailedConfigRefreshForSession(): Promise<void> {
+    const refreshed = await (configRefresh ?? refreshConfig()).catch(() => null)
+    emitMetadata(telemetry, { module: 'config', event: 'config_refresh_retried', status: refreshed?.ok ? 'success' : 'failed',
+      ...(refreshed?.ok ? {} : { error_code: 'console_config_refresh_failed' }),
+      reason: `cause=session_start;result=${refreshed?.ok ? 'recovered' : 'refresh_failed'}`, source: 'runtime' })
+  }
+
+  async function refreshConfigNow(): Promise<ConsoleConfigRefreshResult> {
     const refreshFailure = (): ConsoleConfigRefreshResult => {
+      configRefreshFailed = true
       resolvedModelSettings = null
       publishedAvatarSettings = undefined
       publishedAvatarId = ''
@@ -2885,6 +2911,7 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
       configVersion = activeVersion
       cachePublishedConfig(slots)
       resolvedModelSettings = resolution
+      configRefreshFailed = false
       publishedAvatarSettings = slots.active?.persona ? avatarSessionSettings(slots.active) : undefined
       publishedAvatarId = slots.active?.avatarCatalog?.activeAvatarId ?? ''
       // Publishing/loading an avatar changes the local keyword listener too.

@@ -14,12 +14,30 @@ if pgrep -f "magic-mirror/node_modules/electron/dist/Electron.app/Contents/MacOS
   print -u2 "Magic Mirror is running: press STOP first"; exit 1
 fi
 codesign --verify "$STAGED"
+# CoreAudio device names, one per line. Never system_profiler: it set off HDMI re-plug bursts here (2026-11-14).
+WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+cat > "$WORK/devices.swift" <<'SWIFT'
+import CoreAudio
+import Foundation
+func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+  AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+}
+var devices = address(kAudioHardwarePropertyDevices), size: UInt32 = 0
+guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &devices, 0, nil, &size) == noErr else { exit(1) }
+var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &devices, 0, nil, &size, &ids) == noErr else { exit(1) }
+for id in ids {
+  var name = address(kAudioObjectPropertyName), value: Unmanaged<CFString>?, length = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+  if AudioObjectGetPropertyData(id, &name, 0, nil, &length, &value) == noErr, let text = value?.takeRetainedValue() { print(text as String) }
+}
+SWIFT
+/usr/bin/swiftc -O "$WORK/devices.swift" -o "$WORK/devices"
 rm -rf "$TARGET"; cp -R "$STAGED" "$TARGET"; chown -R root:wheel "$TARGET"; chmod -R go-w "$TARGET"
 killall coreaudiod 2>/dev/null || true
 for i in {1..20}; do
   sleep 1
-  AUDIO_DEVICES=$(system_profiler SPAudioDataType 2>/dev/null || true)
-  if [[ "$AUDIO_DEVICES" == *"Magic Mirror Music:"* && "$AUDIO_DEVICES" == *"Magic Mirror Capture:"* ]]; then
+  AUDIO_DEVICES=$'\n'$("$WORK/devices" 2>/dev/null || true)$'\n'
+  if [[ "$AUDIO_DEVICES" == *$'\nMagic Mirror Music\n'* && "$AUDIO_DEVICES" == *$'\nMagic Mirror Capture\n'* ]]; then
     print "INSTALLED: Magic Mirror Music and Magic Mirror Capture are present"
     exit 0
   fi

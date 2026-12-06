@@ -36,6 +36,7 @@ interface TestRuntimeOptions {
   readonly scheduleRealtimeTimer?: (callback: () => void, delayMs: number) => unknown
   readonly cancelRealtimeTimer?: (handle: unknown) => void
   readonly isPackaged?: boolean
+  readonly events?: unknown[]
 }
 
 function createTestRuntime(options: TestRuntimeOptions = {}) {
@@ -49,7 +50,7 @@ function createTestRuntime(options: TestRuntimeOptions = {}) {
     completeSleepForDemo: options.completeSleepForDemo,
     isPackaged: options.isPackaged,
     createTelemetry: () => ({
-      emit() {},
+      emit(event: unknown) { options.events?.push(event) },
       readPage: () => ({ events: [], nextBeforeSequence: null }),
       flush: async () => {},
       close: async () => {},
@@ -375,6 +376,93 @@ describe('Main lifecycle remediation', () => {
     expect(runtime.getAvatarModelForRuntime('model-test')).toBeUndefined()
     await runtime.shutdown()
   })
+  describe('after a failed config refresh', () => {
+    async function staleRuntime() {
+      const source = JSON.parse(readFileSync('resources/config/default.json', 'utf8')) as MirrorConfig
+      source.avatarCatalog = avatarCatalogFor(source)
+      const files = new Map<string, string>([['/refresh-default.json', JSON.stringify(source)]])
+      const raw = createConfigService({ configDir: '/refresh-config', defaultConfigPath: '/refresh-default.json',
+        files: { ensureDirectory: async () => {}, readText: async path => files.get(path) ?? null, remove: async path => { files.delete(path) } },
+        atomicWriter: { write: async (path, value) => { files.set(path, value) } }, events: { emit() {} } })
+      const state = { failReads: 0, reads: 0, gate: null as Promise<void> | null }
+      const service: ConfigService = { initialize: () => raw.initialize(), saveDraft: candidate => raw.saveDraft(candidate),
+        deleteAvatar: id => raw.deleteAvatar(id), rollback: () => raw.rollback(), diff: (from, to) => raw.diff(from, to),
+        read: async () => {
+          state.reads += 1
+          await state.gate
+          if (state.failReads > 0) { state.failReads -= 1; throw Error('synthetic_read_failed') }
+          return raw.read()
+        },
+        // Both the refresh and its one immediate retry fail after this publish.
+        publish: async () => { const result = await raw.publish(); state.failReads = 2; return result } }
+      const events: Array<{ event?: string; status?: string; reason?: string }> = []
+      const runtime = createTestRuntime({ configService: service, useRealResolution: true, events: events as unknown[],
+        clientSecretBroker: { issue: async () => ({ value: 'synthetic-secret', expiresAt: 9999999999 }), probeModelAvailability: async () => ({ status: 'available' }) } })
+      await runtime.ready
+      const draft = structuredClone((await service.read()).draft)
+      draft.avatarCatalog!.avatars[0]!.sleepPhrase = 'synthetic-refresh-sleep'
+      await service.saveDraft(draft)
+      expect((await runtime.console.testDraft()).ok).toBe(true)
+      const config = await runtime.console.getConfig()
+      if (!config.ok) throw Error('synthetic_config_unavailable')
+      const diff = config.value.publishDiff
+      expect(await runtime.console.publish({ operation: diff.operation, expectedActiveVersion: diff.expectedActiveVersion,
+        changedPaths: diff.changed.map(change => change.path).sort(), nonModelChanges: diff.nonModelChanges, confirmationDigest: diff.confirmationDigest }))
+        .toEqual({ ok: false, error: 'console_config_refresh_failed', reason: 'cause=refresh_failed' })
+      expect(() => runtime.getPublishedControlPhrasesForRuntime()).toThrow('memory_control_phrases_unavailable')
+      const retried = () => events.filter(event => event.event === 'config_refresh_retried')
+      return { runtime, state, retried }
+    }
+
+    it('re-runs the refresh once at session start and serves the newly published config', async () => {
+      const { runtime, state, retried } = await staleRuntime()
+      await startRuntime(runtime)
+      const reads = state.reads
+      const bundle = await runtime.requestRealtimeClientSecret()
+      expect(bundle.identity).toEqual({ realtimeSessionId: 'session-1', sessionGeneration: 1 })
+      expect(state.reads).toBe(reads + 1)
+      expect(runtime.getPublishedControlPhrasesForRuntime()).toContain('synthetic-refresh-sleep')
+      expect(retried()).toEqual([expect.objectContaining({ status: 'success', reason: 'cause=session_start;result=recovered' })])
+      await runtime.requestRealtimeClientSecret()
+      expect(state.reads).toBe(reads + 1)
+      await runtime.shutdown()
+    })
+
+    it('refuses with the existing reason when the retried refresh fails too', async () => {
+      const { runtime, state, retried } = await staleRuntime()
+      state.failReads = Number.POSITIVE_INFINITY
+      await startRuntime(runtime)
+      const reads = state.reads
+      await expect(runtime.requestRealtimeClientSecret()).rejects.toThrow('realtime_client_secret_unavailable')
+      expect(state.reads).toBe(reads + 1)
+      expect(retried()).toEqual([expect.objectContaining({ status: 'failed', error_code: 'console_config_refresh_failed',
+        reason: 'cause=session_start;result=refresh_failed' })])
+      await runtime.shutdown()
+    })
+
+    it('awaits a refresh already in flight instead of starting a second one', async () => {
+      const { runtime, state, retried } = await staleRuntime()
+      await startRuntime(runtime)
+      let open!: () => void
+      state.gate = new Promise(resolve => { open = resolve })
+      const reads = state.reads
+      const models = runtime.console.getModels()
+      await new Promise(resolve => setImmediate(resolve))
+      expect(state.reads).toBe(reads + 1)
+      const secret = runtime.requestRealtimeClientSecret()
+      await new Promise(resolve => setImmediate(resolve))
+      expect(state.reads).toBe(reads + 1)
+      state.gate = null
+      open()
+      expect((await models).ok).toBe(true)
+      await secret
+      // One shared refresh plus the Models read itself.
+      expect(state.reads).toBe(reads + 2)
+      expect(retried()).toEqual([expect.objectContaining({ status: 'success' })])
+      await runtime.shutdown()
+    })
+  })
+
   it('pins skill authorization across publication and applies the new selection at the next conversation', async () => {
     const source = JSON.parse(readFileSync('resources/config/default.json', 'utf8')) as MirrorConfig
     source.avatarCatalog = avatarCatalogFor(source)

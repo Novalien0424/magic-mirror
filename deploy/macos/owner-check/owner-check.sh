@@ -144,10 +144,16 @@ boot_evidence() {
     pgrep -x Airfoil >/dev/null && print 'Airfoil running' || print 'Airfoil not running (Raven launches it)'
     print '\n== Board keep-awake'
     launchctl print gui/$(id -u)/com.magicmirror.board-keep-awake 2>&1 | grep -E '^\s*(state|runs|last exit code) =' | head -3
+    # CoreGraphics/CoreAudio reads only: system_profiler set off HDMI re-plug bursts here (2026-11-14).
+    mkdir -p $work
     print '\n== Displays'
-    system_profiler SPDisplaysDataType 2>/dev/null | grep -E '^ {8}\S.*:$|Resolution|Rotation|Main Display'
+    if swiftc -O $repo/deploy/macos/displayctl.swift -o $work/displayctl 2>/dev/null; then $work/displayctl list
+    else print 'display list unavailable (swiftc failed)'; fi
     print '\n== Audio defaults'
-    system_profiler SPAudioDataType 2>/dev/null | grep -E '^ {8}\S.*:$|Default (Input|Output) Device'
+    if swiftc -O $here/wake-media/audiodev.swift -o $work/audiodev 2>/dev/null; then
+      $work/audiodev | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8"))
+        console.log(`Default Input Device: ${d.defaultInput}\nDefault Output Device: ${d.defaultOutput}`)'
+    else print 'audio defaults unavailable (swiftc failed)'; fi
     print '\n== Network'; scutil --nwi | grep -E 'Network interfaces|address|reach' | head -6
     print '\n== TV (ADB)'
     adb -H 127.0.0.1 -P 5038 connect 192.168.77.2:5555 2>&1 | head -1

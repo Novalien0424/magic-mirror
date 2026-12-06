@@ -39,7 +39,6 @@ export function createSceneTranscriptController(input: Readonly<{
   const turnOrder: string[] = []
   const consumed = new Set<string>()
   let activeRunId: string | null = null
-  let sequence = 0
   let catalogVersion = -1
   let stopPhrase = ''
   let spellGuard: SpellTriggerGuard | null = null
@@ -70,9 +69,10 @@ export function createSceneTranscriptController(input: Readonly<{
 
     handleInputItemCreated(itemId: string, turnId?: string): void {
       if (boundaries.has(itemId) || consumed.has(itemId)) return
+      // Main's consumed turn IDs outlive this controller across avatar remounts.
       boundaries.set(itemId, {
         runId: activeRunId,
-        turnId: turnId ?? `scene-turn-${String(++sequence)}`,
+        turnId: turnId ?? `scene-turn-${crypto.randomUUID()}`,
       })
       turnOrder.push(itemId)
       if (turnOrder.length > TURN_LIMIT) {

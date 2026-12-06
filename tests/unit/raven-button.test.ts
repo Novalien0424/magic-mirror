@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // @ts-expect-error Plain JavaScript shared with the deployed CLI.
-import { mirrorRendererReady, waitForMirrorReady, operateButton, parseLaunchdState, parseProcessSnapshot, parseQueuedRequest, processTree, STOP_CANCELS, stopQueued } from '../../scripts/raven-button.mjs'
+import { BUTTON_SOUNDS, buttonChime, debounceAfter, dropReason, mirrorRendererReady, waitForMirrorReady, operateButton, parseLaunchdState, parseProcessSnapshot, parseQueuedRequest, processTree, stopQueued } from '../../scripts/raven-button.mjs'
+// @ts-expect-error Plain JavaScript shared with the deployed CLI.
+import { operateMirrorControl } from '../../scripts/mirror-tv-control.mjs'
+// @ts-expect-error Plain JavaScript shared with the deployed CLI.
+import { sendOperatorCommand } from '../../scripts/operator-command.mjs'
 // @ts-expect-error Plain JavaScript config generator.
 import { ravenButtonMapping } from '../../scripts/raven-button-karabiner.mjs'
 
@@ -51,10 +55,65 @@ describe('readiness before waking TV', () => {
   })
 })
 
+describe('button queue decisions', () => {
+  const none = { action: '', at: 0 }, t = 1_800_000_000_000
+  it('debounces only a direct repeat of the last successful press', () => {
+    const stop1 = { action: 'stop', at: t }, music = { action: 'music', at: t + 1000 }, stop2 = { action: 'stop', at: t + 2000 }
+    expect(dropReason(stop2, debounceAfter(stop1, 'stopped'), t + 2100)).toBe('debounced')
+    expect(dropReason({ action: 'stop', at: t + 3000 }, debounceAfter(stop1, 'stopped'), t + 3100)).toBeNull()
+    expect(dropReason({ action: 'stop', at: t - 1 }, debounceAfter(stop1, 'stopped'), t + 100)).toBeNull()
+    // STOP, a MUSIC LOOP press that ran without success, STOP: the second STOP still runs.
+    for (const outcome of ['music_cancelled', 'music_not_ready', 'music_mode_failed', 'tv_awake_failed', 'start_failed', 'portrait_failed']) {
+      const previous = debounceAfter(music, outcome)
+      expect(previous).toEqual(none)
+      expect(dropReason(stop2, previous, t + 2100)).toBeNull()
+      // The persisted cleared reference is no press a later worker could restore.
+      expect(parseQueuedRequest(JSON.stringify(previous))).toBeNull()
+    }
+    expect(dropReason(stop2, debounceAfter(music, 'music_preparing'), t + 2100)).toBeNull()
+    expect(dropReason({ action: 'music', at: t + 2500 }, debounceAfter(music, 'music_preparing'), t + 2600)).toBe('debounced')
+    expect(Object.keys(BUTTON_SOUNDS).every(outcome => debounceAfter(music, outcome).action === 'music')).toBe(true)
+  })
+  it('lets a waiting STOP supersede earlier mode presses, and plays Basso for an expired press', () => {
+    for (const action of ['start', 'loop', 'console', 'studio', 'desktop', 'music', 'dance']) {
+      expect(dropReason({ action, at: t }, none, t + 1000, true)).toBe('superseded_by_stop')
+      expect(dropReason({ action, at: t - 121000 }, none, t, true)).toBe('superseded_by_stop') // no failure chime before the STOP
+      expect(dropReason({ action, at: t }, none, t + 1000, false)).toBeNull()
+    }
+    expect(dropReason({ action: 'stop', at: t }, none, t + 1000, true)).toBeNull()
+    expect(dropReason({ action: 'stop', at: t - 121000 }, none, t, true)).toBe('expired')
+    expect(buttonChime('expired')).toBe('Basso')
+    expect(buttonChime('superseded_by_stop')).toBeNull()
+    expect(buttonChime('debounced')).toBeNull()
+    expect(buttonChime('stopped')).toBe('Tink')
+    expect(buttonChime('studio_ready')).toBe('Glass')
+    expect(buttonChime('start_mode_failed', 'operator_command_timeout')).toBe('Basso')
+  })
+  it('lets a queued STOP end every mode acknowledgement wait, without a failure chime or TV wake', async () => {
+    const queue = mkdtempSync(join(tmpdir(), 'mm-button-queue-'))
+    try {
+      writeFileSync(join(queue, `${'9'.padStart(24, '0')}-1.json`), JSON.stringify({ action: 'stop', at: Date.now() }))
+      const publish = vi.fn(async () => undefined)
+      const mailbox = { now: () => Date.now(), monotonicNow: () => performance.now(), uuid: () => '00000000-0000-4000-8000-000000000000',
+        wait: async () => undefined, prepare: async () => undefined, publish, readResponse: async () => null, cleanup: async () => undefined,
+        cancelled: () => stopQueued(queue) }
+      for (const [action, command] of [['start', 'normal'], ['studio', 'studio'], ['console', 'show_console'], ['desktop', 'desktop'], ['loop', 'play_loop'], ['music', 'music_loop'], ['dance', 'dance_floor']]) {
+        const tv = vi.fn(), mode = vi.fn((sent: string) => sendOperatorCommand(sent, mailbox))
+        const result = await operateMirrorControl(action, { app: async () => 'already_on', ready: async () => true, mode, tv, resetAudio: async () => 'jabra_output_70' })
+        expect(mode).toHaveBeenCalledWith(command)
+        expect(result).toMatchObject({ modeReason: 'operator_command_cancelled', tv: 'tv_wake_skipped' })
+        expect(buttonChime(result.outcome, result.modeReason)).toBeNull()
+        expect(tv).not.toHaveBeenCalled()
+      }
+      expect(publish).not.toHaveBeenCalled()
+    } finally { rmSync(queue, { recursive: true, force: true }) }
+    // The worker gives that cancel to every mode, not only the loop modes.
+    expect(readFileSync(new URL('../../scripts/raven-button.mjs', import.meta.url), 'utf8')).toContain('cancelled: () => stopQueued(queue) })')
+  })
+})
+
 describe('Raven launchd button', () => {
-  it('lets a fresh queued STOP abandon a pending MusicLoop, Dance or VIDEO LOOP start', () => {
-    expect(STOP_CANCELS).toEqual(expect.arrayContaining(['music_loop', 'dance_floor', 'play_loop']))
-    expect(STOP_CANCELS).not.toContain('normal')
+  it('sees only a complete, fresh queued STOP', () => {
     const queue = mkdtempSync(join(tmpdir(), 'mm-button-queue-'))
     try {
       const now = 1_800_000_000_000

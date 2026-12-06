@@ -19,6 +19,7 @@ export function wakeMicrophoneFailureReason(error: unknown): string {
     NO_MICROPHONE_FOUND: 'wake_microphone_not_found',
     MICROPHONE_NOT_FOUND: 'wake_microphone_not_found',
     RESAMPLE_FAILED: 'wake_microphone_resample_failed',
+    WAKE_SELECTION_UNAVAILABLE: 'wake_microphone_selection_unavailable',
   }
   return typeof code === 'string' && Object.hasOwn(reasons, code)
     ? reasons[code] : 'wake_microphone_failed'
@@ -34,7 +35,8 @@ export async function openWakeCapture(input: {
     const devices = Microphone.devices()
     const name = matchMicrophoneName(input.inputLabel, devices.map((entry) => entry.name))
     const selected = devices.find((entry) => entry.name === name)
-    if (!selected) throw new Error('wake_microphone_selection_unavailable')
+    // The coded reason keeps the supervisor's device retry waiting for the chosen microphone to return.
+    if (!selected) throw Object.assign(new Error('wake_microphone_selection_unavailable'), { code: 'WAKE_SELECTION_UNAVAILABLE' })
     device = selected.id ? { id: selected.id } : selected.index
   }
   const microphone = await Microphone.open({

@@ -48,6 +48,8 @@ export function createSharedMusicOutput(input: {
         input.report('music_output_shared_ready', { outputs: count(event.outputs), wireless: count(event.wireless), airfoil: count(event.airfoil) })
       } else if (event.event === 'default') { if (route) { route.isDefault = true; settle() } }
       else if (event.event === 'shared_failed') { route = undefined; input.degraded('music_output_shared_route_failed') }
+      // Something removed the public device under the helper, which rebuilds it at once ("shared" follows).
+      else if (event.event === 'shared_lost') { route = undefined; input.degraded('music_output_shared_lost') }
       // A reconnected speaker was set to the group's level (percent, metadata only).
       else if (event.event === 'speaker_matched' && typeof event.level === 'number' && Number.isFinite(event.level))
         input.report('music_output_speaker_matched', { level: Math.round(Math.min(1, Math.max(0, event.level)) * 100) })

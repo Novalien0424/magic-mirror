@@ -1085,6 +1085,25 @@ describe("RealtimeSession adapter", () => {
     expect(onFailure).toHaveBeenCalledTimes(1);
   });
 
+  it('continues in the replacement memory session when its deliberate close reports a disconnect', async () => {
+    const probe = makeAdapterProbe(), onFailure = vi.fn(async () => undefined), order: string[] = [];
+    const transport = probe.dependencies.createTransport!({} as never) as unknown as { emit(name: string, ...values: unknown[]): boolean };
+    // The SDK's transport close() reports the disconnect synchronously.
+    probe.close.mockImplementation(async () => { order.push('close'); transport.emit('connection_change', 'disconnected') });
+    const reset = vi.fn(async () => { order.push('reset'); return { status: 'accepted' as const, code: 'memory_session_replaced' } });
+    const handle = createRealtimeSession({ ...makeSessionInput(makeSnapshot(), vi.fn(), probe), onFailure,
+      onMemory: async () => ({ status: 'accepted', code: 'memory_forgotten' }), onMemoryReset: reset });
+    await handle.connect();
+    const agent = probe.agentConstructorCalls[0][0] as { tools: any[] };
+    await agent.tools.find(t => t.name === 'memory').invoke({}, JSON.stringify({ action: 'forget', name: '', topic: 'Fixture', text: '', query: '' }));
+    probe.emit('agent_tool_end', {}, {}, { name: 'memory' });
+    await vi.waitFor(() => expect(reset).toHaveBeenCalledOnce());
+    expect(order).toEqual(['close', 'reset']);
+    expect(onFailure).not.toHaveBeenCalled();
+    await handle.close('manual_stop');
+    expect(onFailure).not.toHaveBeenCalled();
+  });
+
   it('serializes application cues and releases only their matching response and processed tail', async () => {
     const probe = makeAdapterProbe(), finished = vi.fn();
     let release!: () => void;

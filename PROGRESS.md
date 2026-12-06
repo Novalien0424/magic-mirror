@@ -2,6 +2,27 @@
 
 ## Current delivery
 
+**12-06 11:51 whole-project audit, eleven faults fixed, deployed (Claude).** Owner: audit for
+robustness and efficiency, then "proceed, ensure you do thorough test". Fixed: a false active
+disconnect when the memory session is replaced; a missing wake microphone never retried; one
+failed config refresh disabling conversations until restart; a spell refused after the mirror
+view remounts; STOP, mode key, STOP dropping the second STOP; STOP waiting behind failing
+keys; WebGL recovery only once; a render error leaving a static fault screen (Main now
+replaces the renderer); `system_profiler` in two scripts; the LAN watch able to leave Wi-Fi
+off (daemon reinstalled, owner-approved sudo); `null` in the speaker state file. Found on the
+way and fixed: agent test runs beside the playing app removed its "Magic Mirror Speakers"
+device from 10:34 to the 10:43 stop (MUSIC LOOP unaffected; the helper now rebuilds the
+device, the test no longer touches it). `npm test` 3155 passed twice; Electron QA and real-API
+visits at 1% passed except provider-variance runs (`--lifecycle-live` 1 of 3, same reason 2
+of 4 on the previous commit; `--memory-conversation` 1 of 3; one `--console` and one
+`additional_capabilities` rerun passed); `--media-skill` had a stale step since 11-07, fixed.
+Real keys, a `null` state file, a removed shared device and five quick STOP→START cycles
+behaved on the production app. App stopped 10:43–11:51, restored by the real MUSIC LOOP key
+(folder 1, four speakers, normal levels). Not exercised live: the wake-microphone retry,
+config-refresh retry, LAN-watch re-join. Risk kept: a render error that repeats on every
+start now restarts the app in a loop instead of showing the fault screen.
+[Record](docs/testing/audit-fixes-2026-12-06.md); unfixed findings in [TODO](TODO.md).
+
 **12-06 09:40 Edifiers late or missing at START: root cause fixed, deployed (Claude).** Owner:
 one M330 sometimes silent, and loops/Dance starting quietly and becoming full later. Cause:
 ending an Edifier's AirPlay session can freeze the speaker's AirPlay service for 120 s (seen in
@@ -241,6 +262,10 @@ Earlier delivery, detail in the archived handoff and the linked reports:
   their microphone is open ([evidence](docs/testing/online-songs-2026-11-07.md)).
 
 ## Last observed runtime — not a live health guarantee
+
+- 12-06 11:51:29 MUSIC LOOP by the real key after the audit-fix build (owner-approved STOP
+  10:43:43): folder 1 (84 songs), four speakers, route settled in 2.1 s, Jabra 80%, A1 65%,
+  Edifiers 0.5, default output "Magic Mirror Speakers". `net-watch` daemon reinstalled 10:49.
 
 - 11-16 16:18:08 START after the sticker clean-up build (owner-approved STOP 16:09:32):
   Main/renderer ready, TV display `reason=match`, route settled in 2.4 s; levels read

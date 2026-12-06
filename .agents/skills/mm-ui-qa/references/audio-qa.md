@@ -84,6 +84,13 @@ connect test once kept disconnecting the Edifiers under live music. To see an Ed
 answer while ping works. A 1% START/STOP cycle needs a new capture file for every
 `qa-output-volume quiet` (it refuses to overwrite) because the STOP key resets the levels.
 
+Node tests beside the playing app (12-06): a test that loads real Main must mock its speaker
+helpers. `sqlite-phase-tests.test.ts` did not, and each focused run replaced and removed the
+app's "Magic Mirror Speakers" device (default output on the Jabra alone until the next start;
+now mocked, and the helper rebuilds the device). After any test beside the app, check that
+`audiodev` (`owner-check/wake-media/audiodev.swift`) still reports that device as the default output. A never-ending helper loop in a
+test script (a volume quieter, a watcher) needs its own stop before the script's final `wait`.
+
 Electron QA holds the operator lease, so venue Stream Deck presses fail with
 `electron_owner_busy` meanwhile: tell the owner before a long batch. Acoustic wake
 uses the Mac mini speaker as the synthetic visitor; at its normal 1% venue level a

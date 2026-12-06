@@ -1931,10 +1931,11 @@ export function createRealtimeSession(
   session.on('error', handleSessionError)
   // transport_event carries only server messages. A lost peer connection (failed,
   // or disconnected past the SDK grace) closes the transport, which reports here;
-  // an active session must end visibly instead of staying silent and awake.
+  // an active session must end visibly instead of staying silent and awake. A memory
+  // replacement closes the transport on purpose and continues in Main's clean session.
   ;(transport as unknown as { on?: (name: 'connection_change', listener: (status: unknown) => void) => void })
     .on?.('connection_change', status => {
-      if (status === 'disconnected' && readyEmitted) handleTransportEvent({ type: 'connection_change', status })
+      if (status === 'disconnected' && readyEmitted && !memoryTransportClosed) handleTransportEvent({ type: 'connection_change', status })
     })
   session.on('agent_tool_end', (_context, _agent, completedTool) => {
     if (!closed && pendingQuestion && readProperty(completedTool, 'name') === 'memory') { questionToolEnded = true; askPendingQuestion() }

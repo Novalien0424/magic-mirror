@@ -7,8 +7,11 @@
 //   offline no venue LAN address
 // It logs state changes and an hourly heartbeat (counts and reason codes only). A confirmed
 // "blind" can be healed by re-joining Wi-Fi (--heal): only while Magic Mirror's Electron is not
-// running, at most once an hour (six after a failed attempt). launchd runs it every 5 min as
-// root (installed copy), so it needs no Local Network consent and no user-writable interpreter.
+// running, at most once an hour (six after a failed attempt). The heal reads Wi-Fi power back
+// after turning it on (three tries); while the Mac has no LAN address after a heal, every later
+// run except --once powers the healed device on again if it is off (restore=wifi_power).
+// launchd runs it every 5 min as root (installed copy), so it needs no Local Network consent
+// and no user-writable interpreter.
 // Usage: net-watch [--heal] [--once] [--state <file>]   (healing is off unless --heal is given)
 import Foundation
 
@@ -143,6 +146,22 @@ func appRunning() -> Bool {
   run("/usr/bin/pgrep", ["-f", "/Electron.app/Contents/MacOS/Electron"]).status == 0
 }
 
+/// Wi-Fi power of one device as networksetup reports it: true On, false Off, nil unknown.
+func airportPower(_ device: String) -> Bool? {
+  let text = run("/usr/sbin/networksetup", ["-getairportpower", device], timeout: 10).output.trimmingCharacters(in: .whitespacesAndNewlines)
+  return text.hasSuffix(": On") ? true : text.hasSuffix(": Off") ? false : nil
+}
+
+/// Turns Wi-Fi on and reads it back, three tries: a failed "on" would leave the Mac offline.
+func powerOn(_ device: String) -> Bool {
+  for attempt in 0..<3 {
+    if attempt > 0 { sleep(5) }
+    run("/usr/sbin/networksetup", ["-setairportpower", device, "on"])
+    if airportPower(device) == true { return true }
+  }
+  return false
+}
+
 /// Wi-Fi "roamed" events in the last half hour: count and seconds since the latest (onset evidence).
 func recentRoams() -> String {
   let text = run("/usr/bin/log", ["show", "--last", "30m", "--style", "compact", "--predicate",
@@ -154,7 +173,9 @@ func recentRoams() -> String {
   return "roams_30m=\(lines.count)" + (age.map { " last_roam_s_ago=\($0)" } ?? "")
 }
 
-struct State: Codable { var state = ""; var since = ""; var lastLogged = 0.0; var lastHeal = 0.0; var healFailed = false; var deferredLogged = false }
+// `healedDevice` (optional, so older state files still decode) is the Wi-Fi device a heal powered
+// off, kept until the Mac has a LAN address again.
+struct State: Codable { var state = ""; var since = ""; var lastLogged = 0.0; var lastHeal = 0.0; var healFailed = false; var deferredLogged = false; var healedDevice: String? }
 func loadState() -> State { (try? JSONDecoder().decode(State.self, from: Data(contentsOf: URL(fileURLWithPath: statePath)))) ?? State() }
 func saveState(_ state: State) { if let data = try? JSONEncoder().encode(state) { try? data.write(to: URL(fileURLWithPath: statePath), options: .atomic) } }
 
@@ -185,20 +206,27 @@ if now != state.state {
   say("state=\(now) since=\(state.since) \(counts(result))")
   state.lastLogged = clock
 }
+if let healed = state.healedDevice {
+  if lan != nil { state.healedDevice = nil }
+  else if !arguments.contains("--once"), airportPower(healed) == false {
+    say("restore=wifi_power reason=off_after_heal result=\(powerOn(healed) ? "on" : "failed")")
+  }
+}
 if now == "blind", healAllowed, let lan {
   let wait = state.healFailed ? 6 * 3600.0 : 3600.0
   if appRunning() {
     if !state.deferredLogged { say("heal=deferred reason=app_running"); state.deferredLogged = true }
   } else if clock - state.lastHeal >= wait {
-    state.lastHeal = clock; saveState(state)
+    state.lastHeal = clock; state.healedDevice = lan.name; saveState(state)
     run("/usr/sbin/networksetup", ["-setairportpower", lan.name, "off"])
     sleep(3)
-    run("/usr/sbin/networksetup", ["-setairportpower", lan.name, "on"])
+    let powered = powerOn(lan.name)
     var back: (name: String, address: String)?
     for _ in 0..<45 { sleep(1); back = lanInterface(); if back != nil { break } }
     sleep(8)
     let after = classify(back)
-    say("heal=wifi_rejoined result=\(after.state) \(counts(after.probe))")
+    say("heal=\(powered ? "wifi_rejoined" : "wifi_power_on_failed") result=\(after.state) \(counts(after.probe))")
+    if back != nil { state.healedDevice = nil }
     state.healFailed = after.state != "ok"
     state.state = after.state; state.since = stamp(); state.lastLogged = Date().timeIntervalSince1970
   }

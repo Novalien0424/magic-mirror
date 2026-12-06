@@ -106,7 +106,9 @@ export async function runReviewUiQa(input: Phase4QaInput): Promise<Phase4QaResul
 
     step = 'review_active_renderer_recovery'
     const oldContents = mirrorWindow.webContents.id
-    mirrorWindow.webContents.forcefullyCrashRenderer()
+    // The mirror's own failure report (its error boundary sends it) must reach Main, which replaces the renderer.
+    await mirror("if(typeof window.magicMirror.reportBoundaryFailure!=='function')throw Error('review_qa_boundary_report_missing')")
+    void mirror('window.magicMirror.reportBoundaryFailure()').catch(() => undefined)
     await wait(async () => {
       const replacement = BrowserWindow.getAllWindows().find(window => !window.isDestroyed() && window.webContents.id !== oldContents && window.webContents.getURL().includes('/mirror/'))
       if (!replacement) return false

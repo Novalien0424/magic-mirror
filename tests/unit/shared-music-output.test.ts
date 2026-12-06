@@ -30,6 +30,23 @@ describe('shared music output owner', () => {
     expect(children).toHaveLength(2)
   })
 
+  it('reports a removed public device and waits for the rebuilt one', async () => {
+    const child = fakeChild(), report = vi.fn(), degraded = vi.fn()
+    const output = createSharedMusicOutput({ executable: '/helper', report, degraded, spawnImpl: (() => child) as never })
+    output.start()
+    child.stdout.write('{"event":"shared","outputs":1,"wireless":0,"airfoil":1}\n{"event":"default"}\n')
+    await output.ready(true)
+    child.stdout.write('{"event":"shared_lost"}\n')
+    await vi.waitFor(() => expect(degraded).toHaveBeenCalledWith('music_output_shared_lost'))
+    let settled = false
+    void output.ready(true).then(() => { settled = true })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(settled).toBe(false)
+    child.stdout.write('{"event":"shared","outputs":1,"wireless":0,"airfoil":1}\n{"event":"default"}\n')
+    await vi.waitFor(() => expect(settled).toBe(true))
+    expect(report).toHaveBeenCalledTimes(2)
+  })
+
   it('earns its restart back after a healthy period, so a rare exit never ends the shared route', async () => {
     let time = 0
     const children: ReturnType<typeof fakeChild>[] = []
