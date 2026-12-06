@@ -62,6 +62,10 @@ export async function runDanceFloorQa(input: Phase4QaInput): Promise<Phase4QaRes
   errors.sort((a,b)=>a-b);const p95=errors[Math.floor(errors.length*.95)]??Infinity
   if(errors.length<20||p95>65||wraps<1)throw Error('dance_qa_sync')
   pass('dance_rendered_sync_and_loop',{samples:samples.length,beats:errors.length,wraps,medianMs:errors[Math.floor(errors.length/2)],p95Ms:p95})
+  // Raven follows the beat from the first second of the track, not only once the detector has locked.
+  const opening=Math.min(...samples.map(s=>s.p))
+  if(opening>1000)throw Error('dance_qa_opening_still')
+  pass('dance_opening_follows_beat',{firstSyncedMs:Math.round(opening)})
   await writeFile(join(input.outputDir,'dance-sync.json'),JSON.stringify({samples: samples.length,beats:errors.length,wraps,errorsMs:errors}))
   const cache=join(userData,'dance-analysis-v1');let matched=false
   for(const name of await readdir(cache)){

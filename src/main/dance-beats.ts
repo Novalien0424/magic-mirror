@@ -71,3 +71,22 @@ export function analyseBeats(frames: readonly RhythmFeature[]): DanceAnalysis {
   }
   return { version: 1, durationMs: (frames[n - 1]![0] + step) * 1000, beats, energy, energyStepMs: energyStride * step * 1000 }
 }
+
+/** Beats one analysis window may add before the first detected beat. */
+export const DANCE_OPENING_MS = 8000
+/** dancePose repeats its gestures every 48 beats (three 16-beat phrases). */
+const DANCE_CYCLE_BEATS = 48
+/** A track's first seconds have only half an analysis window, so beats there rarely reach
+ * confidence and Raven stood still while the music already played (owner, 2026-12-06). The
+ * opening continues the first detected beat's grid backwards; loudness still scales the
+ * gesture, so a silent opening stays still. Indexes move by one whole gesture cycle: every
+ * detected beat keeps its gesture. Saved analysis files are not changed. */
+export function fillOpening(analysis: DanceAnalysis): DanceAnalysis {
+  const first = analysis.beats[0]
+  if (!first) return analysis
+  const count = Math.min(DANCE_CYCLE_BEATS, Math.floor(Math.min(first.timeMs, DANCE_OPENING_MS) / first.periodMs))
+  if (count < 1) return analysis
+  const opening = Array.from({ length: count }, (_, i) => ({ ...first,
+    timeMs: first.timeMs - (count - i) * first.periodMs, index: first.index + DANCE_CYCLE_BEATS - count + i }))
+  return { ...analysis, beats: [...opening, ...analysis.beats.map(beat => ({ ...beat, index: beat.index + DANCE_CYCLE_BEATS }))] }
+}

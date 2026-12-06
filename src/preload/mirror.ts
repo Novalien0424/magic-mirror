@@ -469,6 +469,7 @@ const bridge: MirrorBridge = {
     return () => ipcRenderer.removeListener('mirror:dance-frame', handler)
   },
   danceWelcome: generation => ipcRenderer.invoke('mirror:dance-welcome', generation),
+  saveDanceWelcomeClip: (generation, clip) => ipcRenderer.send('mirror:dance-welcome-clip', generation, clip),
   finishDanceWelcome: (generation, completed) => ipcRenderer.send('mirror:dance-welcome-finished', generation, completed),
   getOperatorLoop: async () => {
     const value = parseOperatorLoopSnapshot(await ipcRenderer.invoke('mirror:get-operator-loop'))

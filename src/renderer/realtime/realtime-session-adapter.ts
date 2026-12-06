@@ -1,4 +1,4 @@
-import { REALTIME_PROMPTS, buildAuditionPrompt, buildSpeechResponse } from '../../shared/realtime-prompts'
+import { REALTIME_PROMPTS, buildAuditionPrompt, buildSpeechResponse, sameSpokenQuestion } from '../../shared/realtime-prompts'
 import { danceWelcomeLine } from '../../shared/dance-prompt'
 import { memoryNeedsReset } from '../../shared/memory'
 import {
@@ -145,7 +145,8 @@ export interface RealtimeSessionHandle {
   imageEvent?(event: ImageSkillEvent, identity: StudioEventIdentity): void
   close(reason: string): Promise<void>
   speakVerbatim(text: string, signal?: AbortSignal, onFinished?: (completed: boolean) => void): void
-  danceWelcome?(language: 'zh-TW' | 'en', signal: AbortSignal, onFinished: (completed: boolean) => void): void
+  /** exact: the model's own transcript of what it said equals the line (compared in RAM). */
+  danceWelcome?(language: 'zh-TW' | 'en', signal: AbortSignal, onFinished: (completed: boolean, exact: boolean) => void): void
   claimControlTurn?(itemId: string): void
   onOutputAudioBufferStopped(listener: OutputAudioBufferStoppedListener): () => void
   onInputItemCreated?(listener: InputItemCreatedListener): () => void
@@ -1112,7 +1113,7 @@ export function createRealtimeSession(
     })()
   }
   let cueSequence = 0
-  type SpeechCue = { signal: AbortSignal; abort: () => void; send: () => void; sent: boolean; finish?: (completed: boolean) => void; responseId?: string; done: boolean; cleared: boolean; played: boolean; failed: boolean; finishing?: boolean; cancelSent?: boolean; clearSent?: boolean }
+  type SpeechCue = { signal: AbortSignal; abort: () => void; send: () => void; sent: boolean; finish?: (completed: boolean) => void; responseId?: string; spoken?: string; done: boolean; cleared: boolean; played: boolean; failed: boolean; finishing?: boolean; cancelSent?: boolean; clearSent?: boolean }
   const cues = new Map<string, SpeechCue>()
   let cueMuted: boolean | undefined
   let cueCancelTimer: ReturnType<typeof setTimeout> | undefined
@@ -1588,6 +1589,8 @@ export function createRealtimeSession(
     }
     if (type === 'response.output_audio_transcript.done' || type === 'response.audio_transcript.done') {
       const responseId = readProperty(event, 'response_id'), text = readProperty(event, 'transcript')
+      // RAM only, for the cue's own exactness check; it leaves with the cue.
+      if (typeof text === 'string') for (const cue of cues.values()) if (cue.responseId !== undefined && cue.responseId === responseId) cue.spoken = text
       if (typeof text === 'string' && typeof responseId === 'string' && !applicationResponses.has(responseId) && !mediaPlaybackActive && !commandTurnOwned) {
         const han = (text.match(/\p{Script=Han}/gu) ?? []).length, latin = (text.match(/[A-Za-z]/g) ?? []).length
         const detected = han >= 2 && han >= latin / 4 ? 'chinese' : !han && latin >= 8 ? 'english' : null
@@ -2199,9 +2202,9 @@ export function createRealtimeSession(
     queueSpeechResponse(responseFor(text), signal, onFinished, metadata)
   }
   function queueSpeechResponse(response: ReturnType<typeof buildSpeechResponse>, signal?: AbortSignal,
-    onFinished?: (completed: boolean) => void, metadata?: Record<string, string>): void {
+    onFinished?: (completed: boolean) => void, metadata?: Record<string, string>): SpeechCue | undefined {
     signal ??= new AbortController().signal
-    if (signal.aborted) { onFinished?.(false); return }
+    if (signal.aborted) { onFinished?.(false); return undefined }
     const id = `scene-${sessionGeneration}-${++cueSequence}`
     const cue: SpeechCue = {
       signal, finish: onFinished, sent: false, done: false, cleared: false, played: false, failed: false,
@@ -2237,6 +2240,7 @@ export function createRealtimeSession(
     cues.set(id, cue)
     signal.addEventListener('abort', cue.abort, { once: true })
     pumpSpeech()
+    return cue
   }
 
   function onOutputAudioBufferStopped(
@@ -2840,9 +2844,12 @@ export function createRealtimeSession(
     imageEvent,
     close,
     speakVerbatim,
-    danceWelcome: (language: 'zh-TW' | 'en', signal: AbortSignal, onFinished: (completed: boolean) => void) => {
-      if (!input.preview || !input.avatar) { onFinished(false); return }
-      queueSpeechResponse(buildSpeechResponse(danceWelcomeLine(language), input.avatar.speakingStyle), signal, onFinished)
+    danceWelcome: (language: 'zh-TW' | 'en', signal: AbortSignal, onFinished: (completed: boolean, exact: boolean) => void) => {
+      if (!input.preview || !input.avatar) { onFinished(false, false); return }
+      const line = danceWelcomeLine(language)
+      let cue: SpeechCue | undefined
+      cue = queueSpeechResponse(buildSpeechResponse(line, input.avatar.speakingStyle), signal,
+        completed => onFinished(completed, completed && sameSpokenQuestion(line, cue?.spoken ?? '')))
     },
     claimControlTurn: (itemId: string) => { if (!memoryLatestItem || memoryLatestItem === itemId) commandTurnOwned = true },
     onOutputAudioBufferStopped,

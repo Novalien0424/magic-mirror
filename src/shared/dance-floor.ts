@@ -25,7 +25,9 @@ export type DanceCommand = { action: 'get' | 'start' | 'stop' | 'refresh' } | { 
 export interface DanceWelcomeBundle {
   generation: number
   snapshot: Readonly<import('./types').SessionModelSnapshot>
-  clientSecret: string
+  /** The saved recording of the line. Without it the renderer records one with clientSecret. */
+  clip?: Uint8Array
+  clientSecret?: string
   avatar: { name: string; personality: string; speakingStyle: string }
   /** DJ language captured when this Dance Floor run started. */
   language: DanceSettings['language']

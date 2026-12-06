@@ -1,5 +1,24 @@
 # Magic Mirror — Durable rulings
 
+## 2026-12-06 — Dance welcome is a saved recording; Raven moves from the first second (owner)
+
+Owner after a Dance start: Raven "said ready to party 2 times" and "did not start moving" for
+the first seconds of the music. Asked: "Go ahead with both, movement fix and recorded welcome
+clip".
+
+- The DJ welcome is recorded once from Raven's own voice and that clip is replayed at every
+  Dance start. Reason: the voice model sometimes repeats a fixed line although the request
+  says to say it once. A take is kept only when the model's own transcript equals the line
+  (compared in RAM); an inexact take is never heard. The clip is recorded again when the
+  line, language, voice, voice model or persona changes.
+- The clip (`dance-welcome-v1/` in the app's data folder) is Raven's fixed line, recorded
+  with a silent microphone stream; no visitor audio or transcript is stored. The owner
+  approved it after being told it puts a clip of Raven's voice on disk beside invariant 1
+  (conversation audio RAM-only).
+- Raven's dance starts on the first detected beat's grid, continued backwards for at most
+  8 s, instead of waiting for the detector to lock.
+  [Record](docs/testing/dance-welcome-2026-12-06.md).
+
 ## 2026-12-06 — Every speaker stays connected through STOP (owner)
 
 Owner: the Edifier M330s, A1 and the Jabra "must always [be] in sync and in all audio play";
@@ -313,7 +332,8 @@ Report: [audit fixes 2026-11-08](docs/testing/audit-fixes-2026-11-08.md).
   Mirror switch) keep the fixed ending: transfer → Studio farewell → Dormant.
   This supersedes the 2026-10-22 spec's farewell for visitor-requested visits.
 - **Dance welcome and volume:** Raven says the fixed line "Ready to Party?"
-  verbatim, then the music starts; the default Dance volume is 90%.
+  verbatim, then the music starts; the default Dance volume is 90%. (Since
+  2026-12-06 the line is a saved recording.)
 - **Speakers:** MusicLoop and Dance play on every external output, Bluetooth
   included (the Edifier M330 II with the Jabra); the Mac mini's built-in speaker
   is left out whenever another output exists. By ear on 10-31, the Jabra and

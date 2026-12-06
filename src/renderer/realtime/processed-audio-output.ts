@@ -43,6 +43,22 @@ export async function createProcessedRealtimeAudioOutput(input: CreateRealtimeAu
     audioElement: element, analyser: graph.speechAnalyser, completionAnalyser: graph.completionAnalyser,
     sink: context as AudioContext & { setSinkId(id: string): Promise<void> },
     attachAnalyserTap, waitForTail,
+    async playRecorded(samples, sampleRate, signal) {
+      const cancelled = (): DOMException => new DOMException('Audio playback cancelled', 'AbortError')
+      const token = ++generation
+      await graph.begin(); await context.resume()
+      if (disposed || token !== generation || signal?.aborted) throw cancelled()
+      const buffer = context.createBuffer(1, samples.length, sampleRate); buffer.getChannelData(0).set(samples)
+      const node = context.createBufferSource(); node.buffer = buffer; node.connect(graph.input)
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const abort = (): void => reject(cancelled())
+          node.onended = () => { signal?.removeEventListener('abort', abort); resolve() }
+          signal?.addEventListener('abort', abort, { once: true }); node.start()
+        })
+      } finally { node.onended = null; try { node.stop() } catch { /* already ended */ } node.disconnect() }
+      if (token === generation) await waitForTail(signal)
+    },
     updateEffects: graph.update,
     setVolume: value => graph.setVolume(value), setMuted: value => graph.setMuted(value),
     handleActivity(activity, notify) {

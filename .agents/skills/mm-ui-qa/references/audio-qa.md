@@ -14,6 +14,9 @@ percentage points. The Mac mini speaker returns to its captured level and mute;
 never change input gain. Protect any alternate output selected by the test too.
 In field button QA, START/STOP/MUSIC LOOP/VIDEO LOOP reset to the normal levels, Dance raises the Jabra to 90%
 (others keep their offsets) after its welcome and leaving Dance restores them: re-quiet after each.
+A production Dance start at 1% therefore needs the Dance volume setting at 0.01 while the app is
+stopped (`dance-floor.json` in the app's data folder, backed up, restored and compared after); `--dance-floor`
+QA already plays at 1%. Raven's welcome is a saved clip (`dance-welcome-v1/`): delete it to test recording.
 Use guaranteed cleanup, not a success-only restore; report a failed reset/read-back
 instead of claiming restoration. Mark acoustic evidence as minimum-volume; do not
 silently raise volume to satisfy an acoustic threshold.

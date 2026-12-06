@@ -8,6 +8,9 @@ import { createAirplayProxy } from './airplay-bonjour'
 import { parseSpeakerLevels } from './speaker-levels'
 import { createDanceFloor } from './dance-floor'
 import { parseDanceCommand, type DanceWelcomeBundle } from '../shared/dance-floor'
+import { danceWelcomeLine } from '../shared/dance-prompt'
+import { REALTIME_PROMPTS } from '../shared/realtime-prompts'
+import { createDanceWelcomeClips, welcomeClipKey } from './dance-welcome-clip'
 import { execFile } from 'node:child_process'
 import { createMacMediaFilePreparer, musicPrepareDeadlineSeconds } from './avatar/prepare-media-file'
 import { startOperatorControl } from './operator-control'
@@ -1312,7 +1315,8 @@ void app.whenReady().then(async () => {
     }
     return operatorLoop!.music(restart)
   }
-  let welcomeWait: { generation: number; signal: AbortSignal; claimed: boolean; finish(completed: boolean): void } | undefined
+  let welcomeWait: { generation: number; signal: AbortSignal; claimed: boolean; finish(completed: boolean): void; clipKey?: string } | undefined
+  const danceWelcomeClips = createDanceWelcomeClips(join(app.getPath('userData'), 'dance-welcome-v1'))
   danceFloor = createDanceFloor({
     directory: app.getPath('userData'),
     executable: app.isPackaged ? join(process.resourcesPath, 'app.asar.unpacked/out/native/music-loop') : join(app.getAppPath(), 'out/native/music-loop'),
@@ -1609,11 +1613,28 @@ void app.whenReady().then(async () => {
       const config = await runtime.getPublishedSceneConfigForRuntime()
       const avatar = config.avatarCatalog?.avatars.find(a => a.id === config.avatarCatalog?.activeAvatarId)
       if (!avatar || welcomeWait !== current) return null
+      const language = danceFloor!.welcomeLanguage()
+      const bundle = { generation, snapshot, avatar: { name: avatar.name, personality: avatar.personality, speakingStyle: avatar.speakingStyle }, language }
+      // The saved clip is replayed; the provider is asked only when the line, voice or persona changed.
+      const key = welcomeClipKey([language, danceWelcomeLine(language), snapshot.realtimeDialogue, snapshot.voice, String(snapshot.voiceSpeed ?? ''),
+        avatar.name, avatar.personality, avatar.speakingStyle, REALTIME_PROMPTS.version, REALTIME_PROMPTS.performance])
+      const clip = await danceWelcomeClips.read(key)
+      if (welcomeWait !== current || current.signal.aborted || operatorLoop?.view().snapshot.mode !== 'dance') return null
+      if (clip) return { ...bundle, clip }
+      marker('DANCE_FLOOR', { reason: 'dance_welcome_recording' })
       const secret = await clientSecretBroker.issue({ modelId: snapshot.realtimeDialogue, signal: current.signal })
       if (welcomeWait !== current || current.signal.aborted || operatorLoop?.view().snapshot.mode !== 'dance') return null
-      return { generation, snapshot, clientSecret: secret.value, avatar: { name: avatar.name, personality: avatar.personality, speakingStyle: avatar.speakingStyle },
-        language: danceFloor!.welcomeLanguage() }
+      current.clipKey = key
+      return { ...bundle, clientSecret: secret.value }
     } catch { marker('DANCE_FLOOR', { reason: 'dance_welcome_unavailable' }); return null }
+  })
+  ipcMain.on('mirror:dance-welcome-clip', (event, generation, clip) => {
+    const current = welcomeWait, key = current?.clipKey
+    if (!authorizeSender(event, 'mirror', windows).ok || !current || current.generation !== generation || !key) return
+    current.clipKey = undefined
+    void danceWelcomeClips.save(key, clip).then(saved => marker('DANCE_FLOOR', saved
+      ? { reason: 'dance_welcome_clip_saved', bytes: (clip as Uint8Array).byteLength } : { reason: 'dance_welcome_clip_rejected' }),
+      () => marker('DANCE_FLOOR', { reason: 'dance_welcome_clip_save_failed' }))
   })
   ipcMain.on('mirror:dance-welcome-finished', (event, generation, completed) => {
     const current = welcomeWait

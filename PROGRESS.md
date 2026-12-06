@@ -2,6 +2,19 @@
 
 ## Current delivery
 
+**12-06 20:26 Dance: welcome is a saved recording, Raven moves from the first second (Claude).**
+Owner after a Dance start at 14:30: the line was said twice and Raven stood still for the
+first seconds. Causes, both older than today's audit commit: the voice model repeated the line
+inside one reply (inferred: one request, one audio path; spoken words are not logged), and
+the track's saved beat analysis has no beat before 4.1 s. Fixed with the owner's go-ahead:
+the welcome is recorded once without sound, kept only when its transcript equals the line,
+and replayed at every start ([ruling](DECISIONS.md)); the dance opening continues the first
+beat's grid backwards (at most 8 s). At 1%: `--dance-floor` QA 1 of 1 passed; production app,
+two starts: the first recorded the clip (1.2 s of audio), the second replayed it, welcome
+2.8 s instead of 6.7-8.4 s. `npm test` 3163 passed. Nobody listened to the clip, and the
+venue track's opening was not watched: the owner's next Dance start checks both.
+[Record](docs/testing/dance-welcome-2026-12-06.md).
+
 **12-06 11:51 whole-project audit, eleven faults fixed, deployed (Claude).** Owner: audit for
 robustness and efficiency, then "proceed, ensure you do thorough test". Fixed: a false active
 disconnect when the memory session is replaced; a missing wake microphone never retried; one
@@ -262,6 +275,10 @@ Earlier delivery, detail in the archived handoff and the linked reports:
   their microphone is open ([evidence](docs/testing/online-songs-2026-11-07.md)).
 
 ## Last observed runtime — not a live health guarantee
+
+- 12-06 20:26:18 app stopped. The owner stopped it at 14:31; the Dance build's tests (two
+  production Dance starts at 1%, 20:25-20:26) ended with STOP. Levels read back at the
+  defaults; the Dance volume setting (90%) restored and compared.
 
 - 12-06 11:51:29 MUSIC LOOP by the real key after the audit-fix build (owner-approved STOP
   10:43:43): folder 1 (84 songs), four speakers, route settled in 2.1 s, Jabra 80%, A1 65%,

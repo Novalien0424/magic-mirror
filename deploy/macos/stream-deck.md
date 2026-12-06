@@ -401,8 +401,16 @@ to refresh/select music, change intensity, volume, visual timing offset, welcome
 and Chinese/English language. Save changes before Start. Track/language/welcome
 apply next start; intensity, timing and a changed volume apply immediately.
 
-Start prepares the file, analyses local beat timing, gives a brief in-character
-welcome, then loops the music. No physical microphone or camera is used. Volume
+Start prepares the file, analyses local beat timing, plays Raven's welcome, then
+loops the music. The welcome is a saved recording of Raven's own voice
+(`dance-welcome-v1/` in the app's data folder), so it is the same every time
+and needs no network. The first start after the line, language, voice or
+persona changes records it without sound (about 5 s longer, log
+`dance_welcome_recording`, then `dance_welcome_clip_saved`); if no take is
+exact the welcome is skipped (`dance_welcome_inexact`, `dance_welcome_cancelled`)
+and the next start tries again. Raven dances from the first second: the
+opening follows the first detected beat's tempo. No physical microphone or
+camera is used. Volume
 is set once, default 90%, on every external speaker; physical speaker controls
 remain free afterward. Fixed-volume HDMI depends on the TV's own setting.
 Music timing drives head and torso motion; this portrait rig has no independent

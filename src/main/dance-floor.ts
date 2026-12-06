@@ -5,7 +5,7 @@ import { basename, join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { createMusicLoop, musicLoopFiles, MUSIC_LOOP_MAX_BYTES } from './music-loop'
-import { analyseBeats, type RhythmFeature } from './dance-beats'
+import { analyseBeats, fillOpening, type RhythmFeature } from './dance-beats'
 import { DEFAULT_DANCE, parseDanceSettings, type DanceAnalysis, type DanceFrame, type DanceSettings, type DanceView } from '../shared/dance-floor'
 const atomic = require('write-file-atomic') as { sync(path: string, value: string, options: { mode: number }): void }
 export const danceTrackId = (path: string) => createHash('sha1').update(path).digest('hex')
@@ -106,7 +106,7 @@ export function createDanceFloor(input: {
       publish({ status: 'preparing', reason: known ? 'dance_starting' : 'dance_analysing', rate: 0, trackId: id, beats: [], energy: 0 })
       if (known) analysis = known
       else {
-        try { analysis = await analyse(path, mime, signal) }
+        try { analysis = fillOpening(await analyse(path, mime, signal)) }
         catch (e) {
           if (signal.aborted || run !== generation) return
           analysis = empty(); input.report(e instanceof Error && /^dance_[a-z_]+$/.test(e.message) ? e.message : 'dance_analysis_failed')

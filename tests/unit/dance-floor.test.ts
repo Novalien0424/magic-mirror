@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { analyseBeats, type RhythmFeature } from '../../src/main/dance-beats'
+import { analyseBeats, fillOpening, type RhythmFeature } from '../../src/main/dance-beats'
 import { dancePose } from '../../src/renderer/avatar/dance-performance'
-import { DEFAULT_DANCE, parseDanceCommand, parseDanceFrame, type DanceFrame } from '../../src/shared/dance-floor'
+import { DEFAULT_DANCE, parseDanceCommand, parseDanceFrame, type DanceAnalysis, type DanceFrame } from '../../src/shared/dance-floor'
 
 function features(duration: number, beats: number[], noise = false): RhythmFeature[] {
   return Array.from({ length: duration * 100 }, (_, i) => {
@@ -33,6 +33,39 @@ describe('Dance Floor beat detection and actual-player clock', () => {
   it('does not call constant loudness or silence a musical beat', () => {
     expect(analyseBeats(Array.from({ length: 1000 }, (_, i) => [i/100, 0.8, 0.3, 0.2, 0.1] as RhythmFeature)).beats).toEqual([])
     expect(analyseBeats(Array.from({ length: 1000 }, (_, i) => [i/100, 0, 0, 0, 0] as RhythmFeature)).beats).toEqual([])
+  })
+  it('starts the opening on the first detected beat\'s grid, so Raven moves as soon as the music plays', () => {
+    // The venue track on 2026-12-06: first detected beat at 4.1 s, 469 ms apart.
+    const beat = (index: number) => ({ timeMs: 4101 + index * 469, periodMs: 469, strength: 0.6, confidence: 0.7, index })
+    const detected = { version: 1 as const, durationMs: 60000, beats: Array.from({ length: 100 }, (_, i) => beat(i)), energy: [], energyStepMs: 100 }
+    const filled = fillOpening(detected), added = filled.beats.length - detected.beats.length
+    expect(added).toBe(8)
+    expect(filled.beats[0]!.timeMs).toBeCloseTo(349, 5)
+    for (let i = 1; i < filled.beats.length; i++) {
+      expect(filled.beats[i]!.timeMs - filled.beats[i - 1]!.timeMs).toBeCloseTo(469, 5)
+      expect(filled.beats[i]!.index).toBe(filled.beats[i - 1]!.index + 1)
+    }
+    // Every detected beat keeps its gesture: side, accent and phrase repeat every 48 beats.
+    expect(filled.beats.slice(added).map(b => [b.timeMs, b.index - 48])).toEqual(detected.beats.map(b => [b.timeMs, b.index]))
+    const at = (analysis: DanceAnalysis, positionMs: number) => dancePose({ generation: 1, trackId: 1, positionMs, sentAt: 10000, rate: 1,
+      beats: analysis.beats.filter(b => b.timeMs >= positionMs - 1800 && b.timeMs <= positionMs + 2200), energy: 0.4,
+      settings: { ...DEFAULT_DANCE }, status: 'playing', reason: 'dance_beat_locked' }, 10000)
+    expect(at(detected, 349).synchronized).toBe(false)
+    expect(at(filled, 349).parameters.ParamAngleY).toBeLessThan(-8)
+    const same = at(detected, 4101).parameters
+    for (const [name, value] of Object.entries(at(filled, 4101).parameters)) expect(value).toBeCloseTo(same[name]!, 9)
+    expect(parseDanceFrame({ generation: 1, trackId: 1, positionMs: 0, sentAt: 10000, rate: 1, beats: filled.beats.slice(0, 8), energy: 0.4,
+      settings: { ...DEFAULT_DANCE }, status: 'playing', reason: 'dance_beat_locked' })).not.toBeNull()
+  })
+  it('fills at most one analysis window and leaves a beatless or immediate start alone', () => {
+    const analysis = (firstMs: number) => ({ version: 1 as const, durationMs: 60000, energy: [], energyStepMs: 100,
+      beats: [0, 1, 2].map(index => ({ timeMs: firstMs + index * 500, periodMs: 500, strength: 1, confidence: 1, index })) })
+    const late = fillOpening(analysis(30000))
+    expect(late.beats.length).toBe(3 + 16)
+    expect(late.beats[0]!.timeMs).toBe(22000)
+    expect(fillOpening(analysis(300))).toEqual(analysis(300))
+    const none = { version: 1 as const, durationMs: 1000, beats: [], energy: [], energyStepMs: 100 }
+    expect(fillOpening(none)).toBe(none)
   })
   const frame = (patch: Partial<DanceFrame> = {}): DanceFrame => ({ generation: 1, trackId: 1, positionMs: 900, sentAt: 10000, rate: 1,
     beats: [{ timeMs: 1000, periodMs: 500, strength: 1, confidence: 1, index: 0 }], energy: 1,

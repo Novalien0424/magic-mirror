@@ -7,7 +7,8 @@ import type { AvatarModelReference } from '../../shared/avatar-profiles'
 import { AvatarCanvas } from '../avatar/AvatarCanvas'
 import type { CubismAvatarRenderer } from '../avatar/cubism-avatar'
 import { createProcessedRealtimeAudioOutput } from '../realtime/processed-audio-output'
-import { createRealtimeSession, type RealtimeSessionHandle } from '../realtime/realtime-session-adapter'
+import { parseWelcomeClip } from '../../shared/dance-welcome-clip'
+import { recordDanceWelcome } from './dance-welcome-recorder'
 import type { RealtimeAudioOutput } from '../realtime/realtime-audio-output'
 import { getAudioDeviceRouter } from '../audio-devices'
 
@@ -47,26 +48,41 @@ export function DanceFloor(): React.JSX.Element {
   useEffect(() => {
     if (!frame || frame.status !== 'welcome') return
     const generation = frame.generation, abort = new AbortController()
-    let output: RealtimeAudioOutput | undefined, session: RealtimeSessionHandle | undefined
-    let silent: AudioContext | undefined, track: MediaStreamTrack | undefined, detach: (() => void) | undefined
-    let raf = 0, stopped = false, cleanup: Promise<void> | undefined
+    let output: RealtimeAudioOutput | undefined, detach: (() => void) | undefined
+    let raf = 0, stopped = false, cleanup: Promise<void> | undefined, recording: Promise<unknown> | undefined
     const stop = (): Promise<void> => {
-      stopped = true; abort.abort(); cancelAnimationFrame(raf); output?.setMuted(true); track?.stop()
+      stopped = true; abort.abort(); cancelAnimationFrame(raf); output?.setMuted(true)
       renderer.current?.setMouthOpen(0); setSpeaking(false)
-      const resources = { session, output, silent, detach }; session = undefined; output = undefined; silent = undefined; detach = undefined
-      cleanup = Promise.allSettled([cleanup, resources.session?.close('dance_finished'), resources.output?.dispose(), resources.silent?.close()]).then(() => { resources.detach?.() })
+      const resources = { output, detach, recording }; output = undefined; detach = undefined; recording = undefined
+      // The recording closes its own session once cancelled; the welcome ends after it has.
+      cleanup = Promise.allSettled([cleanup, resources.recording, resources.output?.dispose()]).then(() => { resources.detach?.() })
       return cleanup
     }
     const check = () => { if (stopped || abort.signal.aborted) throw Error('dance_cancelled') }
+    const degraded = (reason: string) => bridge.reportRealtimeMetadata?.({ kind: 'avatar', status: 'degraded', reason })
     const run = async () => {
       const bundle = await bridge.danceWelcome?.(generation); check()
       if (!bundle) throw Error('dance_welcome_unavailable')
+      // Raven's line is a saved recording (shared/dance-welcome-clip). The first start after the
+      // line, voice or persona changes records it without sound, then plays it like any other.
+      let bytes = bundle.clip
+      if (!bytes) {
+        if (!bundle.clientSecret) throw Error('dance_welcome_unavailable')
+        const take = recordDanceWelcome({ bundle: { ...bundle, clientSecret: bundle.clientSecret }, signal: abort.signal,
+          degraded: () => degraded('dance_welcome_degraded') })
+        recording = take.catch(() => undefined)
+        try { bytes = await take } catch (error) {
+          if (error instanceof Error && error.message === 'dance_welcome_inexact') degraded('dance_welcome_inexact')
+          throw error
+        }
+        check(); bridge.saveDanceWelcomeClip?.(generation, bytes)
+      }
+      const clip = parseWelcomeClip(bytes)
+      if (!clip) throw Error('dance_welcome_clip_invalid')
       output = await createProcessedRealtimeAudioOutput({ voiceEffects: bundle.snapshot.voiceEffects }); check()
       const router = getAudioDeviceRouter(), preferences = await bridge.getAudioPreferences?.(); check()
       if (preferences) await router.select(preferences.preferences)
       detach = await router.attach(output.sink!, () => stopped); check()
-      silent = new AudioContext(); const destination = silent.createMediaStreamDestination()
-      track = destination.stream.getAudioTracks()[0]; await silent.resume(); check()
       const samples = new Float32Array(output.analyser.fftSize)
       let peak = 0
       const mouth = () => {
@@ -78,24 +94,15 @@ export function DanceFloor(): React.JSX.Element {
         renderer.current?.setMouthOpen(Math.min(1, rms * 8))
         raf = requestAnimationFrame(mouth)
       }
-      session = createRealtimeSession({ preview: true, snapshot: bundle.snapshot, clientSecret: bundle.clientSecret,
-        mediaStream: destination.stream, audioElement: output.audioElement, sessionId: `dance-${generation}`, sessionGeneration: generation + 1,
-        avatar: { ...bundle.avatar, wakeGreeting: '', sleepFarewell: '' },
-        eventSink: event => { if (event.status === 'failed' || event.status === 'degraded') bridge.reportRealtimeMetadata?.({ kind: 'avatar', status: 'degraded', reason: 'dance_welcome_degraded' }) },
-        onFailure: () => { void stop().then(() => bridge.finishDanceWelcome?.(generation, false)) },
-        waitForOutputTail: () => output?.waitForTail?.() ?? Promise.resolve(),
-        onAudioActivity: activity => output?.handleActivity?.(activity, state => {
-          if (state === 'output_started') { setSpeaking(true); cancelAnimationFrame(raf); mouth() }
-          if (state === 'output_stopped') setSpeaking(false)
-        }),
-      })
-      await session.connect(); check()
-      session.danceWelcome?.(bundle.language, abort.signal, completed => {
-        if (root.current) root.current.dataset.danceWelcomeCompleted = String(completed)
-        void stop().then(() => bridge.finishDanceWelcome?.(generation, completed))
-      })
+      setSpeaking(true); mouth()
+      await output.playRecorded!(clip.samples, clip.sampleRate, abort.signal); check()
+      if (root.current) root.current.dataset.danceWelcomeCompleted = 'true'
+      await stop(); bridge.finishDanceWelcome?.(generation, true)
     }
-    void run().catch(() => stop().then(() => bridge.finishDanceWelcome?.(generation, false)))
+    void run().catch(() => {
+      if (root.current && !stopped) root.current.dataset.danceWelcomeCompleted = 'false'
+      return stop().then(() => bridge.finishDanceWelcome?.(generation, false))
+    })
     return () => { void stop().then(() => bridge.finishDanceWelcome?.(generation, false)) }
   }, [frame?.generation, frame?.status])
   return <main ref={root} className="dance-floor" data-dance-status={frame?.status ?? 'preparing'} style={{ position: 'fixed', inset: 0, background: '#000' }}>

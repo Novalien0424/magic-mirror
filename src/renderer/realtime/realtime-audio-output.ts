@@ -69,6 +69,8 @@ export interface RealtimeAudioOutput {
   readonly sink?: { setSinkId(id: string): Promise<void> }
   readonly completionAnalyser?: AnalyserNode
   readonly waitForTail?: (signal?: AbortSignal) => Promise<void>
+  /** Plays recorded mono speech through the same effects and analysers; resolves after its tail. */
+  readonly playRecorded?: (samples: Float32Array, sampleRate: number, signal?: AbortSignal) => Promise<void>
   readonly handleActivity?: (activity: import('../avatar/audio/avatar-audio-coordinator').AvatarAudioActivity,
     notify: (activity: import('../avatar/audio/avatar-audio-coordinator').AvatarAudioActivity) => void) => void
   readonly audioElement: HTMLAudioElement
