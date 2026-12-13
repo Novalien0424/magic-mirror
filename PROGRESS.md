@@ -1,6 +1,18 @@
-# Magic Mirror — current handoff, 2026-12-06
+# Magic Mirror — current handoff, 2026-12-13
 
 ## Current delivery
+
+**12-13 16:25 A1 normal level 60%; one Edifier was off the network for 42 h (Claude).** Owner:
+"default volume A1 tune down to 60 it is too loud" and "ensure both edifier is now all ON, it
+dropped off sometime". A1 is 0.60 in `speaker-levels.json` ([ruling](DECISIONS.md)), applied
+and read back with the app stopped (Jabra 80%, A1 60%); no code change. Edifier 8D58 stopped
+answering on the network between 14:52 and 15:52 on 12-11 while the app was stopped
+(`net-watch.log` `unicast_hosts=1`; 621E and the Mac's group reception stayed fine), so six
+starts from 12-11 17:51 logged `music_output_airplay_partial`. macOS saw it again at 09:35:20
+on 12-13 and the running app reconnected it at 09:35:37; the 10:02 start had four speakers. Now
+both Edifiers are connected in Airfoil (0.5) and answer `/info`; no sound was played. Why the
+speaker left (power, its Wi-Fi or a hang) is not known from the Mac. The same pattern, one
+speaker absent for about 6 h, is in the log for the morning of 12-05.
 
 **12-06 20:26 Dance: welcome is a saved recording, Raven moves from the first second (Claude).**
 Owner after a Dance start at 14:30: the line was said twice and Raven stood still for the
@@ -193,7 +205,7 @@ LaunchAgent, macOS 27.2.1 since the owner's upgrade and reboot at 18:13 Taipei 1
 running (agent's START 16:18:08 11-16 after the sticker clean-up, no loop playing); the 16:10
 11-16 build is deployed and matches this commit (stamp checked 16:18);
 speakers at the defaults
-(Jabra 80% in normal playback and in its call volume, A1 65%, Edifiers 50%, Mac mini speaker 1%).
+(Jabra 80% in normal playback and in its call volume, A1 60% since 12-13, Edifiers 50%, Mac mini speaker 1%).
 A1 joined again at 14:44:35 and 15:04:46 (below). Products and stories: [PRD](PRD.md); open work:
 [TODO](TODO.md); rulings: [DECISIONS](DECISIONS.md). Previous handoff:
 [archived 11-14](docs/archive/progress-before-sound-system-2026-11-14.md).
@@ -276,6 +288,8 @@ Earlier delivery, detail in the archived handoff and the linked reports:
 
 ## Last observed runtime — not a live health guarantee
 
+- 12-13 16:25 app stopped (owner's STOP 10:03:30 after a 35 s MUSIC LOOP on four speakers).
+  Airfoil: Computer, A1 and both Edifiers connected; Jabra 80%, A1 60% read back.
 - 12-06 20:26:18 app stopped. The owner stopped it at 14:31; the Dance build's tests (two
   production Dance starts at 1%, 20:25-20:26) ended with STOP. Levels read back at the
   defaults; the Dance volume setting (90%) restored and compared.

@@ -305,15 +305,16 @@ each, 10 s band-limited pink noise through the music route; background 49 dB): J
 Edifier 71/85 dB, A1 65/80 dB at 30%/70%. Every speaker rises about 3.5 dB per 10%, so one
 fixed offset per speaker matches them at any volume. The **normal levels** (owner ruling) live
 in `~/Library/Application Support/MagicMirror/ops/music-device/speaker-levels.json`:
-`{"normal": {"Jabra Speak2 75": 0.80, "A1": 0.65, "EDIFIER": 0.50}}` (measured match 0.70/0.55/0.40;
-the owner then chose one VOL+ step higher by ear during MusicLoop; keys match a speaker whose
+`{"normal": {"Jabra Speak2 75": 0.80, "A1": 0.60, "EDIFIER": 0.50}}` (measured match 0.70/0.55/0.40;
+the owner then chose one VOL+ step higher by ear during MusicLoop, and on 12-13 lowered A1 from
+0.65 to 0.60 as too loud; keys match a speaker whose
 name starts with them; an unlisted speaker follows the Jabra; a missing file means 70% each,
 and Main logs `MUSIC_OUTPUT music_output_levels_uncalibrated`). START, STOP, every MUSIC LOOP and
 VIDEO LOOP press, the end of Dance and QA restores set these; VOL±, Dance volume and a reconnecting speaker keep
 each speaker's offset from the Jabra (`stop-state`, `music-loop`, `qa-output-volume`, Main's
 `speaker-levels.ts`; 5% floor for a quieter speaker while the Jabra plays). VOL+ can always reach
 100% on every speaker (owner): once the Jabra is at 100%, further presses raise the others 10% each
-until all are at 100% (from the 80/65/50 defaults: 2 presses to the Jabra's 100%, 5 to all 100%);
+until all are at 100% (from the 80/60/50 defaults: 2 presses to the Jabra's 100%, 5 to all 100%);
 `stop-state` keeps that group level in `ops/music-device/group-level` (above 1 only while the Jabra
 is at 100%) and `music-loop` reports it to Main for the AirPlay speakers. The Jabra's
 CoreAudio level carries it and A1 (Airfoil volume 1); the Edifier's Airfoil (AirPlay) volume

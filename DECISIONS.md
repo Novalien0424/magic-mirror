@@ -1,5 +1,11 @@
 # Magic Mirror — Durable rulings
 
+## 2026-12-13 — A1 normal level 60% (owner)
+
+Owner: "default volume A1 tune down to 60 it is too loud". Normal levels are Jabra 80%,
+A1 60%, Edifier 50% (`ops/music-device/speaker-levels.json`); A1 now keeps 20 points below the
+Jabra under VOL±, Dance and reconnects. Replaces the A1 65% of 2026-11-07.
+
 ## 2026-12-06 — Dance welcome is a saved recording; Raven moves from the first second (owner)
 
 Owner after a Dance start: Raven "said ready to party 2 times" and "did not start moving" for
@@ -232,7 +238,7 @@ Report: [audit fixes 2026-11-08](docs/testing/audit-fixes-2026-11-08.md).
 
 - The speakers are not equally loud at the same setting (owner's sound meter at 1 m:
   Edifier +10/+11 dB and A1 +4/+6 dB over the Jabra at 30%/70%). Normal levels are now
-  Jabra 80%, A1 65%, Edifier 50% (measured match 70/55/40, then the owner's choice by ear
+  Jabra 80%, A1 65% (60% since 2026-12-13), Edifier 50% (measured match 70/55/40, then the owner's choice by ear
   one VOL+ higher), kept in machine-local
   `ops/music-device/speaker-levels.json`; every place that returned speakers to 70%
   (STOP, START, MUSIC LOOP press, Dance end, QA cleanup) uses these, and VOL±, Dance
