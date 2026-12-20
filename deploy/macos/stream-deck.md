@@ -8,24 +8,44 @@ settings: `~/Library/Application Support/MagicMirror/backups/stream-deck-7.6.0-2
 firmware was updated successfully from 1.00.013 to 1.00.017; its update button
 disappeared afterward.
 
-Installed profiles (2026-11-01): Elgato's **Default Profile**, the main **Magic Mirror
-copy 3** (the Neo's preferred profile, eight keys below; since 2026-11-14 **no profile is
-marked default**, see "Never mark a default profile"), **Magic Mirror
-Playback copy** (VIDEO LOOP's page) and **Magic Mirror Music** (MUSIC LOOP's page).
-Older Magic Mirror copies were deleted (see "After every import" below).
+The 2026-12-18 import selected **Magic Mirror** as the Neo’s preferred profile.
+It links to **Magic Mirror Music copy**, **Magic Mirror Playback** and
+**Magic Mirror Controls**. No profile is marked default. The previous set
+(**Magic Mirror copy 3**, **Magic Mirror Music**, **Magic Mirror Playback copy**)
+remains available for rollback.
 
 | Position | Button | Action |
 | --- | --- | --- |
-| First / left (`0,0`) | Green **START MIRROR** | Ensure Magic Mirror is running and ready, require Main's successful `normal` acknowledgement (Conversation mode), then wake the TV onto HDMI; about 6 s later reset every speaker to its normal level ([speaker levels](#speaker-levels-calibrated-2026-11-07)). |
-| Second (`1,0`) | Purple **CONSOLE** | Bring the existing Console above the mirror display, preserving current playback and unsaved edits; start the app and wake HDMI if needed. |
+| First / left (`0,0`) | Green **MIRROR CHAT** | Ensure Magic Mirror is running and ready, require Main's successful `normal` acknowledgement (Conversation mode), then wake the TV onto HDMI; about 6 s later reset every speaker to its normal level ([speaker levels](#speaker-levels-calibrated-2026-11-07)). |
+| Second (`1,0`) | Turquoise **MUSIC LOOP** | Set every speaker to its normal level, then loop the audio files (up to 200 MB each) of shared `MusicLoop` in file-name order on every speaker while remaining files download. TV black; voice and camera off. The deck switches to the Music page. |
 | Third (`2,0`) | Blue **VIDEO LOOP** | Ensure Magic Mirror is running and ready, set every speaker to its normal level (each press), require Main's successful `play_loop` acknowledgement of actual playback, then wake the TV onto HDMI. The deck switches to the Playback page. |
-| Top right (`3,0`) | Teal **DESKTOP** | Pause voice, wake listening, camera and media; hide both Mirror windows, preserving unsaved Console edits; show the portrait macOS desktop and connect the TV mouse. |
-| Bottom left (`0,1`) | Amber **STUDIO** | Like START, but require Main's successful `studio` acknowledgement (Interactive Studio mode) before waking HDMI; no speaker-level reset. Refused (Basso) when the avatar's image skill is off. |
-| Bottom second (`1,1`) | Turquoise **MUSIC LOOP** | Set every speaker to its normal level, then loop the audio files (up to 200 MB each) of shared `MusicLoop` in file-name order on every speaker while remaining files download. TV black; voice and camera off. The deck switches to the Music page. |
+| Top right (`3,0`) | Teal **CONTROLS** | Switch to the Controls page while preserving the current mode. |
+| Bottom left (`0,1`) | Purple **MAGIC MIRROR** | Select the original Magic Mirror experience, require Main's successful `magic` acknowledgement before waking HDMI; no speaker-level reset. |
+| Bottom second (`1,1`) | Amber **STUDIO** | Like MIRROR CHAT, but require Main's successful `studio` acknowledgement (Interactive Studio mode) before waking HDMI; no speaker-level reset. Refused (Basso) when the avatar's image skill is off. |
 | Bottom third (`2,1`) | **DANCE FLOOR** | Play selected Dance Floor audio on every speaker of the music route (Airfoil; the Mac's built-in speaker is skipped when another speaker is present), default 90%, after Raven says "Ready to Party?", with Raven's beat-driven head/body motion. Voice listening and camera stay off. |
 | Bottom right (`3,1`) | Red **STOP** | Cover T749 HDMI with pure black, put the TV in standby, stop Magic Mirror and its owned processes, unload its job, release the TV mouse, and reset every external CoreAudio speaker (Jabra Speak2 75, Bluetooth speakers such as A1) to its normal level, unmuted; the AirPlay Edifier takes its normal level when the app next connects it. The black cover stays until another control has a ready app and acknowledged mode. |
 
-START selects normal Conversation mode, including from Desktop or loop playback.
+The **Magic Mirror Controls** page has four keys:
+
+| Position | Button | Action |
+| --- | --- | --- |
+| Top left (`0,0`) | Purple **CONSOLE** | Bring the existing Console above the mirror display, preserving current playback and unsaved edits; start the app and wake HDMI if needed. |
+| Top second (`1,0`) | Teal **DESKTOP** | Pause voice, wake listening, camera and media; hide both Mirror windows, preserving unsaved Console edits; show the portrait macOS desktop and connect the TV mouse. |
+| Bottom left (`0,1`) | **BACK** | Return to the main keys without changing playback or mode. |
+| Bottom right (`3,1`) | Red **STOP** | Normal STOP, then return to the main keys. |
+
+MIRROR CHAT selects normal Conversation mode, including from Desktop or loop playback.
+It retains the Start Magic Mirror launcher and the internal `start` action, called START below.
+MAGIC MIRROR selects the original Magic Mirror experience. Switching into or out of
+it ends the current voice visit. Use the normal avatar wake phrase. Ask “Mirror,
+mirror, who is the fairest of them all?” for a luminous portrait, or answer “Who
+would you like to become?” with a role such as “an astronaut.” Each new portrait
+needs spoken permission (“use my photo” or 「使用我的照片」) before the countdown.
+“Cancel” or 「取消」 declines. Stand nearest the camera with your whole face visible.
+The app sends the selected photo to the OpenAI Images API and keeps the photo and
+artwork in memory. Revisions use the displayed artwork. The mode requires the
+avatar’s Image generation skill and uses the app’s OpenAI API account. Interactive
+Studio keeps its existing ChatGPT sign-in.
 STUDIO likewise returns from Desktop or the loop to the avatar,
 then selects Interactive Studio mode: the mirror now wakes to the avatar's Studio
 wake phrase (default 「招喚渡鴉使者」), runs the studio and ends each visit with the
@@ -34,7 +54,7 @@ STOP retains its black HDMI and all-speakers normal-level policy.
 Display controls first verify the venue's Mac 90° portrait orientation.
 MUSIC LOOP leaves TV power, orientation, mouse and the HDMI black cover alone.
 DESKTOP keeps Electron running with input suspended; it does not discard Console
-edits. START, STUDIO and VIDEO LOOP restore their selected view. CONSOLE returns
+edits. START, MAGIC MIRROR, STUDIO and VIDEO LOOP restore their selected view. CONSOLE returns
 from Desktop to the saved avatar mode and opens its existing editor on the TV.
 An ordinary fresh start begins in reflective Dormant mode.
 It restores the last saved active avatar selection (the Console's **Use on
@@ -48,9 +68,9 @@ idempotent in Main and does not restart playback. A stalled loop reloads once by
 loop that failed before it started playing (e.g. a microphone release) never blocks the next
 START. MUSIC LOOP or DANCE FLOOR pressed while a VIDEO LOOP is still preparing wins
 (`operator_loop_start_superseded`). The controls do not supply a
-media path. START, STUDIO, DESKTOP, VIDEO LOOP, MUSIC LOOP, DANCE FLOOR and the folder
+media path. START, MAGIC MIRROR, STUDIO, DESKTOP, VIDEO LOOP, MUSIC LOOP, DANCE FLOOR and the folder
 keys hide Console without destroying its unsaved editor state. Repeated CONSOLE shows/focuses it; close the
-window or press START/STUDIO/VIDEO LOOP to return to the mirror view.
+window or press START/MAGIC MIRROR/STUDIO/VIDEO LOOP to return to the mirror view.
 STOP sends no mode command; Main clears desired mode on deliberate TERM. STOP
 applies to Magic Mirror's programs, not unrelated Mac applications.
 
@@ -63,13 +83,15 @@ The Mac mini remains running. This does not change the Mac's pre-login/boot scre
 
 The keys use Elgato's built-in **System → Open** action; VIDEO LOOP and MUSIC LOOP
 are built-in **Multi Actions** (Open, then **Switch Profile** to Playback or Music), and
-both pages' STOP keys are Multi Actions (Open Stop, then Switch Profile to the main keys).
+all three secondary pages' STOP keys are Multi Actions (Open Stop, then Switch Profile
+to the main keys). CONTROLS and BACK use only Switch Profile.
 The Music page's folder keys are the plugin action `com.magicmirror.controls.folder`. The targets are
 `~/Applications/Magic Mirror Controls/Start Magic Mirror.app`,
 `~/Applications/Magic Mirror Controls/Stop Magic Mirror.app`,
 `~/Applications/Magic Mirror Controls/Play Loop Magic Mirror.app`,
 `~/Applications/Magic Mirror Controls/Console Magic Mirror.app`,
 `~/Applications/Magic Mirror Controls/Studio Magic Mirror.app`,
+`~/Applications/Magic Mirror Controls/Original Magic Mirror.app`,
 `~/Applications/Magic Mirror Controls/Music Loop Magic Mirror.app`,
 `~/Applications/Magic Mirror Controls/Dance Floor Magic Mirror.app`,
 `~/Applications/Magic Mirror Controls/Desktop Magic Mirror.app`, the Playback and Music
@@ -77,7 +99,8 @@ pages' `Volume Up Magic Mirror.app` / `Volume Down Magic Mirror.app`, and the Mu
 `Previous Song Magic Mirror.app` / `Next Song Magic Mirror.app`. The small local
 apps call the executable [start](magic-mirror-start.sh),
 [stop](magic-mirror-stop.sh), [loop](magic-mirror-loop.sh),
-[Console](magic-mirror-console.sh), [studio](magic-mirror-studio.sh), and
+[Console](magic-mirror-console.sh), [studio](magic-mirror-studio.sh),
+[original Magic Mirror](magic-mirror-magic.sh), and
 [desktop](magic-mirror-desktop.sh), [music](magic-mirror-music.sh),
 [dance](magic-mirror-dance.sh), [volume up](magic-mirror-volume-up.sh) /
 [down](magic-mirror-volume-down.sh) and [previous](magic-mirror-music-previous.sh) /
@@ -382,12 +405,12 @@ on its ADB connection, HDMI or power: with the TV off the app keeps playing (the
 TV-absent exit is held during MusicLoop) and the command still succeeds. On the direct route HDMI receives music if the connected TV is already able to
 play audio (the Airfoil route leaves the TV out); TV power remains unchanged.
 
-START, STUDIO, VIDEO LOOP, DANCE FLOOR, DESKTOP and Return to Avatar release MusicLoop before
+START, MAGIC MIRROR, STUDIO, VIDEO LOOP, DANCE FLOOR, DESKTOP and Return to Avatar release MusicLoop before
 changing modes. CONSOLE preserves it and shows status. **STOP ends it through the
 same Main shutdown as all other modes**, destroys its temporary audio route,
 sleeps TV, keeps HDMI black and restores every external CoreAudio speaker to its normal level. A queued STOP interrupts
 any mode key's wait for Main (MusicLoop, Dance and VIDEO LOOP log `music_cancelled`, `dance_cancelled` or
-`loop_cancelled`; since 12-06 also START, STUDIO, CONSOLE and DESKTOP, logged `<action>_mode_failed` with
+`loop_cancelled`; since 12-06 also START, STUDIO, CONSOLE and DESKTOP (MAGIC MIRROR follows the same policy), logged `<action>_mode_failed` with
 `modeReason=operator_command_cancelled`; no chime). No separate restart service is installed.
 
 [Initial delivery](../../docs/testing/music-loop-2026-10-26.md) ·
@@ -466,7 +489,7 @@ physical MUSIC LOOP press. `~/Library/Logs/MagicMirror/deck.log` records
 (`showInactive`, 11-01); that no longer decides the page.
 [Evidence](../../docs/testing/stream-deck-page-2026-11-14.md).
 
-**Rapid presses.** The eight mode keys run one at a time; a direct repeat of the last successful
+**Rapid presses.** The nine mode commands run one at a time; a direct repeat of the last successful
 key within 3 s is dropped (`debounced` in `button.log`), and a repeated MUSIC LOOP, DANCE
 FLOOR or folder key keeps what plays. Different mode keys pressed quickly run in order, so
 the last one decides; STOP always wins: keys still waiting before a STOP are dropped
@@ -484,8 +507,8 @@ zsh deploy/macos/install-stream-deck-controls.sh
 open "$HOME/Applications/Magic Mirror Controls/Magic Mirror.streamDeckProfile"
 ```
 
-**After every import (required):** the package imports three new copies (main, Music,
-Playback), and Stream Deck may give the new ones a "copy" suffix while an old one keeps
+**After every import (required):** the package imports four new copies (main, Music,
+Playback, Controls), and Stream Deck may give the new ones a "copy" suffix while an old one keeps
 the plain name. Identify the new set by the new main copy's Switch Profile targets (or the
 newest `ProfilesV3` folders), not by name. In Stream Deck select the new main copy as the
 Neo's profile, make sure **no** profile has "Make this my default profile" ticked, then
@@ -508,7 +531,7 @@ also serves as a recovery copy. The installed app and profile retained their
 configuration across a Stream Deck quit/relaunch test.
 
 The queue and graceful/forced-stop behavior, result sounds, metadata log, and
-limits are documented in [raven-button.md](raven-button.md). For the eight mode keys
+limits are documented in [raven-button.md](raven-button.md). For the nine mode commands
 script exit zero means queued; VOL± and the Music page keys run at once and exit 1 on
 failure. Final results are in `~/Library/Logs/MagicMirror/button.log`.
 The controls require the existing installed field plist, canonical checkout,
@@ -523,7 +546,7 @@ The Xiaomi receiver stays plugged into the TV. **CONSOLE** and **DESKTOP** conne
 receiver to macOS over the direct Ethernet cable. The owner confirmed one pointer,
 correct movement and working clicks on the portrait Console. **STOP** releases
 it back to Android and closes the dedicated USB client/server. START,
-STUDIO and VIDEO LOOP leave an existing connection alone. No mouse-axis remapping
+MAGIC MIRROR, STUDIO and VIDEO LOOP leave an existing connection alone. No mouse-axis remapping
 is installed; keep the accepted Mac 90° / Android user_rotation 2 display settings.
 
 One-time installation or deliberate version update, from this checkout:
@@ -556,7 +579,7 @@ size while the avatar keeps running on the TV. It only shows the Console: it doe
 not start Magic Mirror, wake the TV, connect the TV mouse, change the Mirror mode
 or play a sound, and if the app is not running it says so in an alert. The next
 CONSOLE press (Neo key or Console app) moves the Console back over the avatar;
-START, STUDIO, DESKTOP, VIDEO LOOP, MUSIC LOOP and DANCE FLOOR hide it as before. Remote Console leaves a
+START, MAGIC MIRROR, STUDIO, DESKTOP, VIDEO LOOP, MUSIC LOOP and DANCE FLOOR hide it as before. Remote Console leaves a
 Desktop TV visible and offers Return to Avatar. Install or reinstall it
 with `zsh deploy/macos/install-remote-console.sh` (it refuses to replace any other
 app of that name).

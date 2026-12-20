@@ -44,6 +44,16 @@ export interface RealtimeSessionIdentity {
   readonly sessionGeneration: number
 }
 
+export interface LiveSessionOffer {
+  readonly identity: Readonly<RealtimeSessionIdentity>
+  readonly sdp: string
+  readonly instructions: string
+  readonly backendInstructions: string
+  readonly voice: string
+  readonly tools: readonly { name: string; description: string; parameters: Record<string, unknown> }[]
+}
+export type LiveSessionAnswer = { ok: true; sdp: string } | { ok: false; reason: string }
+
 /** The single atomic value crossing the existing Mirror IPC channel. */
 export interface RealtimeSessionStartBundleValue {
   readonly avatar?: Readonly<AvatarSessionSettings>
@@ -175,6 +185,7 @@ export interface MirrorChannelMap {
   readonly getSnapshot: 'mirror:get-snapshot'
   readonly snapshot: 'mirror:snapshot'
   readonly requestRealtimeClientSecret: 'mirror:request-realtime-client-secret'
+  readonly openLiveSession: 'mirror:open-live-session'
   readonly realtimeRuntimeCommand: 'mirror:realtime-runtime-command'
   readonly interrupt: 'mirror:interrupt'
   readonly reportRealtimeRuntimeOutcome: 'mirror:report-realtime-runtime-outcome'
@@ -262,6 +273,7 @@ export interface MirrorBridge extends SharedRendererBridge {
   getPresentation?(): Promise<import('./presentation').PresentationPayload | null>
   getAudioPreferences?(): Promise<{ preferences: import('./audio-devices').AudioPreferences; reason: string }>
   requestRealtimeClientSecret(): Promise<TransientRealtimeSecretResult>
+  openLiveSession?(input: LiveSessionOffer): Promise<LiveSessionAnswer>
   reportRealtimeRuntimeOutcome(report: RealtimeRuntimeOutcomeReport): void
   reportRealtimeFailure(report: RealtimeFailureReport): void
   reportRealtimeMetadata(report: RealtimeRendererMetadataReport): void

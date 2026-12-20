@@ -10,7 +10,7 @@ type ProbeStatus = 'available' | 'unavailable'
 
 interface TestRuntimeOptions {
   readonly operatorLoopActive?: () => boolean
-  readonly currentMirrorMode?: () => 'conversation' | 'studio'
+  readonly currentMirrorMode?: () => 'conversation' | 'studio' | 'magic'
   readonly configService?: ConfigService
   readonly useRealResolution?: boolean
   readonly onFatalFailure?: (reason: string) => void
@@ -792,9 +792,11 @@ describe('BootRuntime configured model availability probe', () => {
 
   it('gives the wake listener the studio wake phrase, without avatar tuning, in Interactive Studio mode', async () => {
     const wake = { phrase: '魔鏡阿魔鏡', modelVersion: 'test-v1', packageId: 'magic-mirror-zh-test-v1' }
-    let mode: 'conversation' | 'studio' = 'studio'
+    let mode: 'conversation' | 'studio' | 'magic' = 'studio'
     const runtime = createTestRuntime({ wake, currentMirrorMode: () => mode })
     expect(await runtime.getPublishedWakeConfigForRuntime()).toEqual({ ...wake, phrase: '招喚渡鴉使者' })
+    mode = 'magic'
+    expect(await runtime.getPublishedWakeConfigForRuntime()).toEqual(wake)
     mode = 'conversation'
     expect(await runtime.getPublishedWakeConfigForRuntime()).toEqual(wake)
   })

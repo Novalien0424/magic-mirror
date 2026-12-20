@@ -171,18 +171,18 @@ describe('combined Stream Deck sequence', () => {
     expect((await operateMirrorControl('desktop', io)).outcome).toBe('desktop_shown')
     expect(base.order).toEqual(['portrait', 'start', 'ready', 'desktop', 'clear', 'awake', 'mouse_start'])
   })
-  it.each(['start', 'loop', 'studio', 'console', 'desktop'])('does not expose an incorrectly oriented display on %s', async action => {
+  it.each(['start', 'loop', 'studio', 'magic', 'console', 'desktop'])('does not expose an incorrectly oriented display on %s', async action => {
     const io = { ...control(), portrait: vi.fn(async () => 'portrait_failed') }
     expect((await operateMirrorControl(action, io)).outcome).toBe('portrait_failed')
     expect(io.app).not.toHaveBeenCalled()
     expect(io.tv).not.toHaveBeenCalled()
   })
-  it.each(['start', 'loop', 'studio', 'console', 'stop'])('selects the requested %s function after Desktop', async action => {
+  it.each(['start', 'loop', 'studio', 'magic', 'console', 'stop'])('selects the requested %s function after Desktop', async action => {
     const io = control()
     expect((await operateMirrorControl('desktop', io)).outcome).toBe('desktop_shown')
     await operateMirrorControl(action, io)
     expect(io.order.slice(4)).toEqual(action === 'stop' ? ['standby', 'stop']
-      : ['start', 'ready', { start: 'normal', loop: 'play_loop', studio: 'studio', console: 'show_console' }[action], 'awake'])
+      : ['start', 'ready', { start: 'normal', loop: 'play_loop', studio: 'studio', magic: 'magic', console: 'show_console' }[action], 'awake'])
   })
   it('covers HDMI before shutdown and resets the speakers to their normal levels even when TV or app cleanup fails', async () => {
     const order: string[] = []
@@ -202,10 +202,10 @@ describe('combined Stream Deck sequence', () => {
     io.blackout.mockResolvedValue('blackout_covered')
     expect((await operateMirrorControl('stop', io)).outcome).toBe('jabra_output_reset_failed')
   })
-  it.each(['start', 'loop', 'studio', 'console'])('clears the black cover only after %s is ready and acknowledged', async action => {
+  it.each(['start', 'loop', 'studio', 'magic', 'console'])('clears the black cover only after %s is ready and acknowledged', async action => {
     const base = control(), io = { ...base, blackout: vi.fn(async (operation: string) => { base.order.push(operation); return 'blackout_cleared' }) }
     await operateMirrorControl(action, io)
-    expect(base.order).toEqual(['start', 'ready', { start: 'normal', loop: 'play_loop', studio: 'studio', console: 'show_console' }[action], 'clear', 'awake'])
+    expect(base.order).toEqual(['start', 'ready', { start: 'normal', loop: 'play_loop', studio: 'studio', magic: 'magic', console: 'show_console' }[action], 'clear', 'awake'])
     io.ready.mockResolvedValue(false); io.blackout.mockClear()
     await operateMirrorControl(action, io)
     expect(io.blackout).not.toHaveBeenCalled()
@@ -215,7 +215,7 @@ describe('combined Stream Deck sequence', () => {
     return { order,
       app: vi.fn(async (action: string) => { order.push(action); return appResult ?? (action === 'start' ? 'started' : 'stopped') }),
       ready: vi.fn(async () => { order.push('ready'); return true }),
-      mode: vi.fn(async (action: string) => { order.push(action); return { status: 'success', reason: action === 'show_console' ? 'console_shown' : action === 'normal' ? 'normal_ready' : action === 'studio' ? 'studio_ready' : 'loop_playing' } }),
+      mode: vi.fn(async (action: string) => { order.push(action); return { status: 'success', reason: action === 'show_console' ? 'console_shown' : action === 'normal' ? 'normal_ready' : action === 'studio' ? 'studio_ready' : action === 'magic' ? 'magic_ready' : 'loop_playing' } }),
       tv: vi.fn(async (action: string) => { order.push(action); return tvResult ?? `tv_${action}` }),
     }
   }
@@ -233,6 +233,7 @@ describe('combined Stream Deck sequence', () => {
     await operateMirrorControl('loop', io)
     await operateMirrorControl('start', io)
     await operateMirrorControl('studio', io)
+    await operateMirrorControl('magic', io)
     expect(io.mouse).toHaveBeenCalledExactlyOnceWith('start')
   })
   it('reports a mouse failure while leaving the opened Console usable by other input', async () => {
@@ -295,6 +296,13 @@ describe('combined Stream Deck sequence', () => {
     expect(io.order).toEqual(['start', 'ready', 'studio', 'awake'])
     expect(io.mode).toHaveBeenCalledExactlyOnceWith('studio')
   })
+  it.each(['started', 'already_on'])('selects acknowledged original Magic Mirror in the %s app without resetting volume', async app => {
+    const io = { ...control(app), resetAudio: vi.fn(async () => 'jabra_output_70') }
+    expect(await operateMirrorControl('magic', io)).toEqual({ app, mode: 'success', modeReason: 'magic_ready', tv: 'tv_awake', outcome: 'magic_ready' })
+    expect(io.order).toEqual(['start', 'ready', 'magic', 'awake'])
+    expect(io.mode).toHaveBeenCalledExactlyOnceWith('magic')
+    expect(io.resetAudio).not.toHaveBeenCalled()
+  })
   it('rejects an unknown control before touching the app, mailbox or TV', async () => {
     const io = control()
     await expect(operateMirrorControl('show_studio', io)).rejects.toThrow('mirror_control_action_invalid')
@@ -324,13 +332,13 @@ describe('combined Stream Deck sequence', () => {
     expect(io.tv).not.toHaveBeenCalled()
     expect(io.mode).not.toHaveBeenCalled()
   })
-  it.each([['start', 'normal'], ['loop', 'play_loop'], ['console', 'show_console'], ['studio', 'studio']])('keeps the TV asleep on a failed %s acknowledgement', async (action, command) => {
+  it.each([['start', 'normal'], ['loop', 'play_loop'], ['console', 'show_console'], ['studio', 'studio'], ['magic', 'magic']])('keeps the TV asleep on a failed %s acknowledgement', async (action, command) => {
     const io = control(); io.mode.mockResolvedValue({ status: 'failed', reason: 'playback_failed' })
     expect(await operateMirrorControl(action, io)).toEqual({ app: 'started', mode: 'failed', modeReason: 'playback_failed', tv: 'tv_wake_skipped', outcome: `${action}_mode_failed` })
     expect(io.mode).toHaveBeenCalledWith(command)
     expect(io.tv).not.toHaveBeenCalled()
   })
-  it.each(['start', 'loop', 'console', 'studio'])('keeps the TV asleep on an unavailable %s mailbox', async action => {
+  it.each(['start', 'loop', 'console', 'studio', 'magic'])('keeps the TV asleep on an unavailable %s mailbox', async action => {
     const io = control(); io.mode.mockRejectedValueOnce(Error('private raw message'))
     const result = await operateMirrorControl(action, io)
     expect(result.outcome).toBe(`${action}_mode_failed`)
@@ -350,7 +358,7 @@ describe('combined Stream Deck sequence', () => {
     expect(await operateMirrorControl('console', io)).toEqual({ app: 'started', mode: 'failed', modeReason: 'operator_response_invalid', tv: 'tv_wake_skipped', outcome: 'console_mode_failed' })
     expect(io.tv).not.toHaveBeenCalled()
   })
-  it.each([['loop', 'play_loop', 'loop_playing'], ['console', 'show_console', 'console_shown'], ['studio', 'studio', 'studio_ready']])('awaits the %s acknowledgement before waking HDMI', async (action, command, outcome) => {
+  it.each([['loop', 'play_loop', 'loop_playing'], ['console', 'show_console', 'console_shown'], ['studio', 'studio', 'studio_ready'], ['magic', 'magic', 'magic_ready']])('awaits the %s acknowledgement before waking HDMI', async (action, command, outcome) => {
     const io = control()
     let acknowledge!: (result: { status: string, reason: string }) => void
     io.mode.mockImplementationOnce(async action => {

@@ -155,6 +155,7 @@ export function registerStudioIpc(deps: {
   }
   /** Console or mode-switch start inside the current conversation. */
   async function startFor(identity: StudioIdentity, source: 'console' | 'mode'): Promise<{ status: StudioOutcome; code: string }> {
+    if (deps.mirrorMode?.get() === 'magic') return { status: 'rejected', code: 'studio_unavailable' }
     if (!deps.imageEnabled(identity)) return { status: 'rejected', code: 'studio_skill_disabled' }
     const epoch = startEpoch
     const experience = await deps.experience().catch(() => null)
@@ -171,13 +172,13 @@ export function registerStudioIpc(deps: {
   }
   /** A live switch applies to the visitor now: Interactive Studio starts, Conversation closes the studio. */
   async function applyMode(mode: MirrorMode): Promise<void> {
-    if (mode === 'conversation') { exit('studio_operator_exit'); return }
+    if (mode !== 'studio') { exit('studio_operator_exit'); return }
     const identity = currentIdentity()
     if (!identity || runtime.activeFor(identity)) return
     const result = await startFor(identity, 'mode')
     if (result.status === 'rejected' || result.status === 'failed') deps.report(`studio_mode_start_${result.code.replace(/^studio_/, '')}`, 'degraded')
   }
-  deps.mirrorMode?.subscribe(mode => { void applyMode(mode).catch(() => deps.report('studio_mode_start_failed', 'degraded')) })
+  deps.mirrorMode?.subscribe((mode, previous) => { void applyMode(previous === 'magic' ? 'conversation' : mode).catch(() => deps.report('studio_mode_start_failed', 'degraded')) })
   let previous: StudioIdentity | null = null
   deps.subscribe?.(snapshot => {
     const identity = identityOf(snapshot)
@@ -200,6 +201,7 @@ export function registerStudioIpc(deps: {
     if (args.length !== 1 || !exactKeys(envelope, ['request', 'identity']) || !request) { deps.payloadRejected(); return { status: 'rejected', code: 'studio_request_invalid' } }
     const identity = (envelope as Record<string, unknown>).identity
     if (!matches(identity)) { deps.report('studio_session_stale', 'info'); return { status: 'ignored', code: 'studio_session_stale' } }
+    if (request.action === 'start' && deps.mirrorMode?.get() === 'magic') return reported({ status: 'rejected', code: 'studio_unavailable' })
     if (request.action !== 'exit' && !deps.imageEnabled(identity)) {
       deps.report('studio_skill_disabled', 'info'); return { status: 'rejected', code: 'studio_skill_disabled' }
     }
@@ -253,7 +255,7 @@ export function registerStudioIpc(deps: {
       return { ok: true, value: { status: await status(), action: { status: ended ? 'accepted' : 'ignored', code: ended ? 'studio_operator_ended' : 'studio_not_active' } } }
     }
     if (command.action === 'mode') {
-      if (command.mode === 'studio' && !deps.imageEnabled(currentIdentity() ?? undefined)) return { ok: true,
+      if (command.mode !== 'conversation' && !deps.imageEnabled(currentIdentity() ?? undefined)) return { ok: true,
         value: { status: await status(), action: { status: 'rejected', code: 'studio_skill_disabled' } } }
       const saved = deps.mirrorMode?.set(command.mode, 'console') ?? false
       return { ok: true, value: { status: await status(), action: saved ? { status: 'accepted', code: `mirror_mode_${command.mode}` } : { status: 'failed', code: 'mirror_mode_save_failed' } } }

@@ -360,11 +360,11 @@ describe('Portrait Studio IPC', () => {
   })
 
   describe('Mirror mode switch', () => {
-    const store = (initial: 'conversation' | 'studio' = 'conversation', saveOk = true) => {
+    const store = (initial: 'conversation' | 'studio' | 'magic' = 'conversation', saveOk = true) => {
       let mode = initial
-      type Mode = 'conversation' | 'studio'
+      type Mode = 'conversation' | 'studio' | 'magic'
       const listeners: ((mode: Mode, previous: Mode, source: 'console' | 'operator') => void)[] = []
-      const sessions = new Map<string, 'conversation' | 'studio'>()
+      const sessions = new Map<string, 'conversation' | 'studio' | 'magic'>()
       return {
         get: () => mode,
         set: (next: Mode) => { if (!saveOk) return false; if (next !== mode) { const previous = mode; mode = next; listeners.forEach(l => l(next, previous, 'console')) } return true },
@@ -378,6 +378,13 @@ describe('Portrait Studio IPC', () => {
     }
     const events = (h: ReturnType<typeof harness>) => h.dispatched.filter(c => (c as { type: string }).type === 'studio_event').map(c => (c as { event: { event: string } }).event.event)
 
+    it('selects Magic Mirror without starting an Interactive Studio interview', async () => {
+      const h = harness({ mirrorMode: store() })
+      expect(await h.console({ action: 'mode', mode: 'magic' })).toMatchObject({
+        value: { status: { mirrorMode: 'magic', active: false }, action: { code: 'mirror_mode_magic' } } })
+      expect(await h.console({ action: 'start' })).toMatchObject({ value: { action: { status: 'rejected' } } })
+      expect(events(h)).not.toContain('enter')
+    })
     it('reports the mode in Console status and switches it with a result the operator sees', async () => {
       const mirrorMode = store()
       const h = harness({ lifecycle: 'dormant', mirrorMode })

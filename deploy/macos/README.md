@@ -123,7 +123,8 @@ After a platform-tools update, rerun the installer to refresh the copied binary.
 
 ### Manual start/stop and TV standby
 
-The Stream Deck Neo has eight mode keys plus Playback and Music pages:
+The updated Stream Deck Neo package has seven main mode keys plus a Controls
+page switch, with Playback and Music pages:
 [setup, scripts and verification](stream-deck.md). STOP puts the TV in standby
 before closing Magic Mirror. START launches the saved active avatar's application
 and wakes the TV onto HDMI. The same controls can be invoked from the canonical

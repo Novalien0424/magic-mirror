@@ -1,3 +1,4 @@
+import { LIVE_CONFIG } from '../../shared/live-config'
 import type {
   ClientSecretBroker,
   ClientSecretIssueResult,
@@ -43,7 +44,7 @@ export function createRealtimeSessionStartBundleIssuer(
       const identity = Object.freeze({ ...options.getRealtimeSessionIdentity() })
       const avatar = options.getAvatarSettings ? Object.freeze({ ...options.getAvatarSettings() }) : undefined
       const brokerResult = await options.broker.issue({
-        modelId: snapshot.realtimeDialogue,
+        modelId: snapshot.realtimeDialogue === LIVE_CONFIG.model ? LIVE_CONFIG.cueModel : snapshot.realtimeDialogue,
         ...(signal ? { signal } : {}),
       })
       const clientSecret = Object.freeze({ ...brokerResult })

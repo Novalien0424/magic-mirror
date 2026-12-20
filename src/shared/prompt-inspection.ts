@@ -1,3 +1,4 @@
+import { livePrompts } from './live-prompts'
 import conceptSource from '../../resources/config/studio-concept.v1.json' with { type: 'json' }
 import { SAMPLE_STUDIO_CONCEPT, studioConceptDirection, STUDIO_CONCEPT_DIRECTION_SOURCE } from './studio-concept'
 import type { AvatarProfile } from './avatar-profiles'
@@ -35,9 +36,12 @@ export function inspectAvatarPrompts(avatar: AvatarProfile, actions: readonly Sc
   const speech = (title: string, text: string, source: string): PromptSection => section(title,
     text ? text.includes('[pause') ? timedSpeech(text, settings.speakingStyle) : json(buildSpeechResponse(text, settings.speakingStyle)) : 'Disabled · silent wake; no request sent.', `${REALTIME_PROMPT_SOURCE}#performance + ${source}`)
   const imageEnabled = imageGenerationEnabled(settings)
+  const live = livePrompts(settings)
   return { name: avatar.name, pages: {
     Session: [section('Assigned skills', `Image generation: ${imageEnabled ? 'enabled · Conversation and Interactive Studio' : 'disabled · Conversation remains available'}. Published changes apply on the next conversation.`, `${profileSource}.skills`),
       section('Session instructions · system', buildAvatarPrompt(settings), `${REALTIME_PROMPT_SOURCE}#session + ${profileSource}`),
+      section('GPT-Live · voice and character', live.instructions, 'resources/config/prompts/live.v1.json + ' + profileSource),
+      section('GPT-Live · delegated reasoning and skills', live.backendInstructions, 'resources/config/prompts/live.v1.json + ' + profileSource),
       ...(imageEnabled ? [
       section('Interactive Studio agent instructions · system (after updateAgent)', buildStudioPrompt(settings), `${PORTRAIT_STUDIO_SOURCE}#agent + ${REALTIME_PROMPT_SOURCE}#session + ${profileSource}.experience`),
       section('Conversation image prompt · sample request', buildImageSkillPrompt('An owl over the sea', 'generate', 'portrait'), IMAGE_SKILL_SOURCE),

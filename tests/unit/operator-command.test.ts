@@ -25,11 +25,11 @@ function mailbox() {
 describe('operator mailbox payload validation', () => {
   it('accepts exactly Main\'s operator action set', () => {
     expect([...MAIN_OPERATOR_ACTIONS]).toEqual(OPERATOR_ACTIONS)
-    expect(OPERATOR_ACTIONS).toEqual(['normal', 'play_loop', 'show_console', 'show_console_main', 'studio', 'desktop', 'music_loop', 'dance_floor',
+    expect(OPERATOR_ACTIONS).toEqual(['normal', 'play_loop', 'show_console', 'show_console_main', 'studio', 'magic', 'desktop', 'music_loop', 'dance_floor',
       'music_folder_1', 'music_folder_2', 'music_folder_3', 'music_next', 'music_previous'])
     expect(Object.isFrozen(OPERATOR_ACTIONS)).toBe(true)
   })
-  it.each(['normal', 'play_loop', 'show_console', 'show_console_main', 'studio', 'desktop'])('creates exactly the approved %s payload', action => {
+  it.each(['normal', 'play_loop', 'show_console', 'show_console_main', 'studio', 'magic', 'desktop'])('creates exactly the approved %s payload', action => {
     expect(createOperatorRequest(action, id, issuedAt)).toEqual(request({ action }))
     expect(parseOperatorRequest(JSON.stringify(request({ action })), issuedAt)).toEqual(request({ action }))
   })
@@ -62,7 +62,7 @@ describe('operator mailbox payload validation', () => {
 })
 
 describe('operator mailbox lifecycle', () => {
-  it.each([['play_loop', 'loop_playing'], ['show_console', 'console_shown'], ['studio', 'studio_ready']])('publishes %s once, polls at 100 ms, and cleans up its own request and response', async (action, reason) => {
+  it.each([['play_loop', 'loop_playing'], ['show_console', 'console_shown'], ['studio', 'studio_ready'], ['magic', 'magic_ready']])('publishes %s once, polls at 100 ms, and cleans up its own request and response', async (action, reason) => {
     const io = mailbox(); io.readResponse.mockResolvedValueOnce(null).mockResolvedValueOnce(response({ reason }))
     expect(await sendOperatorCommand(action, io)).toEqual({ status: 'success', reason })
     expect(io.publish).toHaveBeenCalledExactlyOnceWith(request({ action }))

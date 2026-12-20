@@ -156,7 +156,7 @@ export async function operateButton(action, io) {
 export function parseQueuedRequest(text) {
   try {
     const request = JSON.parse(text)
-    return request && ['start', 'stop', 'loop', 'console', 'studio', 'desktop', 'music', 'dance'].includes(request.action) && Number.isFinite(request.at) ? request : null
+    return request && ['start', 'stop', 'loop', 'console', 'studio', 'magic', 'desktop', 'music', 'dance'].includes(request.action) && Number.isFinite(request.at) ? request : null
   } catch { return null }
 }
 
@@ -171,7 +171,7 @@ export function stopQueued(queue, now = Date.now()) {
 }
 
 /** Chimes of the success outcomes; any other outcome is a failure (Basso) unless buttonChime mutes it. */
-export const BUTTON_SOUNDS = Object.freeze({ started: 'Glass', already_on: 'Pop', loop_playing: 'Glass', music_preparing: 'Pop', dance_preparing: 'Pop', studio_ready: 'Glass', console_shown: 'Pop', desktop_shown: 'Pop', stopped: 'Tink', already_off: 'Pop', stopped_forced: 'Sosumi' })
+export const BUTTON_SOUNDS = Object.freeze({ started: 'Glass', already_on: 'Pop', loop_playing: 'Glass', music_preparing: 'Pop', dance_preparing: 'Pop', studio_ready: 'Glass', magic_ready: 'Glass', console_shown: 'Pop', desktop_shown: 'Pop', stopped: 'Tink', already_off: 'Pop', stopped_forced: 'Sosumi' })
 const NO_PRESS = Object.freeze({ action: '', at: 0 })
 
 /** Why a dequeued press is dropped before it runs, or null to run it. `previous` is the debounce
@@ -218,7 +218,7 @@ if (process.argv[1] && resolve(process.argv[1]) === file) {
   if (process.platform !== 'darwin') throw Error('raven_button_macos_only')
   const action = process.argv[2]
   const MUSIC_KEYS = ['music-next', 'music-previous', 'music-folder-1', 'music-folder-2', 'music-folder-3']
-  if (!['start', 'stop', 'loop', 'console', 'studio', 'desktop', 'music', 'dance', 'volume-up', 'volume-down', ...MUSIC_KEYS, '--worker', '--wake'].includes(action)) throw Error('raven_button_action_invalid')
+  if (!['start', 'stop', 'loop', 'console', 'studio', 'magic', 'desktop', 'music', 'dance', 'volume-up', 'volume-down', ...MUSIC_KEYS, '--worker', '--wake'].includes(action)) throw Error('raven_button_action_invalid')
   const root = join(homedir(), 'Library/Caches/MagicMirror/button'), queue = join(root, 'queue')
   const log = join(homedir(), 'Library/Logs/MagicMirror/button.log')
   mkdirSync(queue, { recursive: true, mode: 0o700 }); mkdirSync(dirname(log), { recursive: true })
@@ -283,7 +283,7 @@ if (process.argv[1] && resolve(process.argv[1]) === file) {
       let previous = NO_PRESS
       try {
         const saved = JSON.parse(readFileSync(lastPress, 'utf8'))
-        if (['start', 'stop', 'loop', 'console', 'studio', 'desktop', 'music', 'dance'].includes(saved.action) && Number.isFinite(saved.at)) previous = saved
+        if (['start', 'stop', 'loop', 'console', 'studio', 'magic', 'desktop', 'music', 'dance'].includes(saved.action) && Number.isFinite(saved.at)) previous = saved
       } catch (error) { if (error.code !== 'ENOENT') record('press', 'debounce_state_invalid') }
       while (release) {
         const name = readdirSync(queue).filter(n => /^\d+-\d+\.json$/.test(n)).sort()[0]

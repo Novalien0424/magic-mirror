@@ -24,6 +24,13 @@ describe('Mirror mode switch', () => {
     expect(reports).toEqual(['mirror_mode_studio_operator'])
   })
 
+  it('persists Magic Mirror and assigns it to a fresh visit', async () => {
+    const path = join(await temp(), 'mirror-mode.json')
+    const store = createMirrorMode({ path, report: () => undefined })
+    expect(store.set('magic', 'operator')).toBe(true)
+    expect(createMirrorMode({ path, report: () => undefined }).sessionMode({ realtimeSessionId: 'visit', sessionGeneration: 1 })).toBe('magic')
+  })
+
   it('falls back to conversation for an unreadable file and keeps the old mode when saving fails', async () => {
     const root = await temp()
     const path = join(root, 'mirror-mode.json')

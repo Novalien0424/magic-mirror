@@ -1,0 +1,7 @@
+{
+  "version": "magic-image.v1",
+  "modelId": "gpt-image-2.6-flare",
+  "size": "1024x1536",
+  "stickerSize": "1024x1024",
+  "timeoutMs": 180000
+}

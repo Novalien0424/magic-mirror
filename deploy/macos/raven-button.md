@@ -1,8 +1,8 @@
 # Magic Mirror operator controls
 
 The helper operates the existing user LaunchAgent
-`gui/$(id -u)/com.magicmirror.launchagent`. It serializes the eight mode keys'
-requests (start/stop/loop/console/studio/desktop/music/dance), debounces a direct repeat of
+`gui/$(id -u)/com.magicmirror.launchagent`. It serializes the nine mode keys'
+requests (start/stop/loop/console/studio/magic/desktop/music/dance), debounces a direct repeat of
 the last successful action for three seconds (a press that ran in between without success
 clears it), and holds the shared Electron operation lease.
 An active QA owner rejects a queued request with `electron_owner_busy`; it never
@@ -23,6 +23,7 @@ opened by Stream Deck:
 /Users/novalien0424/magic-mirror/deploy/macos/magic-mirror-loop.sh
 /Users/novalien0424/magic-mirror/deploy/macos/magic-mirror-console.sh
 /Users/novalien0424/magic-mirror/deploy/macos/magic-mirror-studio.sh
+/Users/novalien0424/magic-mirror/deploy/macos/magic-mirror-magic.sh
 /Users/novalien0424/magic-mirror/deploy/macos/magic-mirror-desktop.sh
 /Users/novalien0424/magic-mirror/deploy/macos/magic-mirror-music.sh
 /Users/novalien0424/magic-mirror/deploy/macos/magic-mirror-dance.sh
@@ -41,14 +42,14 @@ launcher's working directory or interactive shell PATH. It does not run npm,
 build the app, edit a plist, or launch Electron directly. The installed field
 plist must already exist at
 `~/Library/LaunchAgents/com.magicmirror.launchagent.plist`. `install-stream-deck-controls.sh`
-creates the twelve wrapper apps and `install-stream-deck-plugin.sh` the plugin; profiles:
+creates the thirteen wrapper apps and `install-stream-deck-plugin.sh` the plugin; profiles:
 [Stream Deck](stream-deck.md#reinstall-the-local-controls).
 
-The eight mode-key scripts return after **queueing** the request; exit zero is queue
+The nine mode-key scripts return after **queueing** the request; exit zero is queue
 acceptance, not proof that the app started/stopped. VOL± and the Music page keys run
 at once and exit 1 on failure. Completion is reported through the
 metadata-only log and quiet system sounds played on the alert output (the Jabra) only,
-never on every speaker (`stop-state --chime`): Glass for started/loop playing/`studio_ready`; Pop for Console or Desktop shown,
+never on every speaker (`stop-state --chime`): Glass for started/loop playing/`studio_ready`/`magic_ready`; Pop for Console or Desktop shown,
 MusicLoop/Dance preparing and already on/off; Tink for clean stop, Sosumi for a
 forced stop, Basso for failure/busy/`expired`; a press a queued STOP cancelled or
 superseded plays nothing.
@@ -73,7 +74,7 @@ The combined control then waits up to ten seconds for this Main's existing
 `MAIN_READY`, Mirror `WINDOW_LOADED` and `RENDERER_READY` metadata, invalidated by
 logged mirror failure/recreation or app exit, and rechecks the Main PID. Only
 then does it send Main `normal` for START, `play_loop` for LOOP, `show_console`
-for CONSOLE, `studio` for STUDIO, `music_loop` for MUSIC LOOP, `dance_floor` for DANCE, or `desktop` for DESKTOP. Only a successful
+for CONSOLE, `studio` for STUDIO, `magic` for MAGIC MIRROR, `music_loop` for MUSIC LOOP, `dance_floor` for DANCE, or `desktop` for DESKTOP. Only a successful
 acknowledgement permits TV wake and HDMI selection for display modes. MUSIC LOOP
 leaves TV power, orientation, mouse and the HDMI black cover unchanged.
 Missing/ambiguous readiness
@@ -84,19 +85,20 @@ the same acknowledgement path. Main owns idempotent loop playback and must only
 acknowledge `play_loop` success after playback actually starts (or is already
 playing). START switches back to normal Conversation mode. STUDIO returns from the
 loop like START, then selects Interactive Studio mode; its success outcome is
-`studio_ready`. No control payload accepts a media path.
+`studio_ready`. MAGIC MIRROR selects the original Magic Mirror mode, with success
+result `magic_ready`. No control payload accepts a media path.
 CONSOLE reuses the current renderer and waits at most ten seconds for its
 load/bridge readiness, then places it in the mirror display's work area above
 the kiosk window. It preserves unsaved edits and current playback. Repeats
 show/focus rather than hide it. From Desktop, CONSOLE first resumes the saved
-avatar mode. START/STUDIO/LOOP/DESKTOP/MUSIC LOOP/DANCE and the folder keys hide the
+avatar mode. START/MAGIC MIRROR/STUDIO/LOOP/DESKTOP/MUSIC LOOP/DANCE and the folder keys hide the
 Console (edits are kept); STOP closes the
 whole application, so all current and future owned program modes end together.
 
 DESKTOP closes the input gate before releasing voice/wake/camera/scenes, waits for
 loop playback release, then hides Mirror and Console. Electron and the Console
 renderer remain alive, preserving unsaved edits. Main persists Desktop across
-crash recovery. START/STUDIO/LOOP restore the existing Mirror window after their
+crash recovery. START/MAGIC MIRROR/STUDIO/LOOP restore the existing Mirror window after their
 mode acknowledgement; Remote Console can open on the main monitor while the TV
 remains on Desktop. DESKTOP wakes HDMI and connects the TV mouse like CONSOLE;
 its success result is `desktop_shown`.
@@ -114,7 +116,8 @@ volume. Reset failure is retained in the command's `audio` metadata and does not
 block other outputs. START also resets every speaker to its normal level, about 6 s after the TV
 wakes; a failure is kept in `audio` and START still reports `started`. STUDIO does not
 reset volume; with the avatar's image skill off Main refuses it (`studio_skill_disabled`
-in the app log, `studio_mode_failed` and Basso here).
+in the app log, `studio_mode_failed` and Basso here). MAGIC MIRROR likewise leaves
+volume at its current level.
 Downloads do not block command acknowledgement or controls. Music does not call
 the TV/ADB path, so a sleeping or unreachable TV cannot produce a music failure
 beep. Ready tracks repeat
@@ -123,7 +126,7 @@ operator supplies files through shared `MusicLoop`, never a command argument.
 A queued STOP cancels this command's
 acknowledgement wait within a poll interval, allowing ordinary global shutdown to
 cancel a cloud preparation. A cancelled MusicLoop, Dance or VIDEO LOOP start logs `music_cancelled`,
-`dance_cancelled` or `loop_cancelled` and plays no chime; a cancelled START, STUDIO, CONSOLE or
+`dance_cancelled` or `loop_cancelled` and plays no chime; a cancelled START, MAGIC MIRROR, STUDIO, CONSOLE or
 DESKTOP logs `<action>_mode_failed` with that `modeReason`, also without a chime or TV wake. Main releases the
 native child on mode change/quit; stdin EOF and parent loss also release it.
 
@@ -135,7 +138,7 @@ matching `app.getPath('userData')/operator-control` in Main. It publishes an ato
 request under `requests/<UUID>.json`:
 
 ```json
-{"version":1,"id":"<UUID>","action":"normal|play_loop|show_console|show_console_main|studio|desktop|music_loop|dance_floor|music_folder_1|music_folder_2|music_folder_3|music_next|music_previous","issuedAt":0,"expiresAt":45000}
+{"version":1,"id":"<UUID>","action":"normal|play_loop|show_console|show_console_main|studio|magic|desktop|music_loop|dance_floor|music_folder_1|music_folder_2|music_folder_3|music_next|music_previous","issuedAt":0,"expiresAt":45000}
 ```
 
 `issuedAt` is `Date.now()` at creation; `expiresAt` is exactly 45,000 ms later.

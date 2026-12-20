@@ -24,6 +24,8 @@ import type {
 } from '../shared/types'
 import type {
   MirrorBridge,
+  LiveSessionOffer,
+  LiveSessionAnswer,
   AvatarControlCommand,
   AvatarRuntimeSnapshot,
   RealtimeFailureReport,
@@ -51,6 +53,7 @@ if (typeof window !== 'undefined') {
 const SNAPSHOT_CHANNEL = 'mirror:snapshot' as const
 const GET_SNAPSHOT_CHANNEL = 'mirror:get-snapshot' as const
 const REQUEST_REALTIME_CLIENT_SECRET_CHANNEL = 'mirror:request-realtime-client-secret' as const
+const OPEN_LIVE_SESSION_CHANNEL = 'mirror:open-live-session' as const
 const REALTIME_RUNTIME_COMMAND_CHANNEL = 'mirror:realtime-runtime-command' as const
 const INTERRUPT_CHANNEL = 'mirror:interrupt' as const
 const REPORT_REALTIME_RUNTIME_OUTCOME_CHANNEL = 'mirror:report-realtime-runtime-outcome' as const
@@ -533,6 +536,17 @@ const bridge: MirrorBridge = {
   async requestRealtimeClientSecret(): Promise<TransientRealtimeSecretResult> {
     const result: unknown = await ipcRenderer.invoke(REQUEST_REALTIME_CLIENT_SECRET_CHANNEL)
     return validateRealtimeSecretResult(result)
+  },
+
+  async openLiveSession(input: LiveSessionOffer): Promise<LiveSessionAnswer> {
+    const result: unknown = await ipcRenderer.invoke(OPEN_LIVE_SESSION_CHANNEL, {
+      identity: input.identity, sdp: input.sdp, instructions: input.instructions,
+      backendInstructions: input.backendInstructions, voice: input.voice, tools: input.tools,
+    })
+    const sdp = readProperty(result, 'sdp'), reason = readProperty(result, 'reason')
+    if (readProperty(result, 'ok') === true && typeof sdp === 'string' && sdp.length <= 65536) return { ok: true, sdp }
+    return { ok: false, reason: typeof reason === 'string' && /^live_session_[a-z_]{1,80}$/.test(reason)
+      ? reason : 'live_session_invalid_answer' }
   },
 
   reportRealtimeRuntimeOutcome(report: RealtimeRuntimeOutcomeReport): void {

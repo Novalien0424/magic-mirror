@@ -7,6 +7,7 @@ import type { StudioQuality } from '../../shared/portrait-studio'
 import type { StudioIpc } from './studio-ipc'
 import type { AvatarImageService } from '../avatar/image-service'
 import type { StudioIdentity } from './studio-runtime'
+import { createMagicImageProvider } from './magic-image-provider'
 import { createImageSkillRuntime } from './image-skill-runtime'
 type Snapshot = { lifecycle: string; realtimeSessionId: string | null; sessionGeneration: number }
 export function registerImageSkillIpc(deps: {
@@ -16,6 +17,7 @@ export function registerImageSkillIpc(deps: {
   subscribe?(listener: (value: Snapshot) => void): unknown
   studio: StudioIpc
   images: AvatarImageService
+  magicMode?(identity: StudioIdentity): boolean
   enabled(identity: StudioIdentity): boolean
   quality(): Promise<StudioQuality>
   capture(): Promise<CameraSnapshot | null>
@@ -24,7 +26,9 @@ export function registerImageSkillIpc(deps: {
   activity(kind: 'started' | 'finished', id: string): void
 }) {
   const identity = (s: Snapshot) => s.lifecycle === 'active' && s.realtimeSessionId ? { realtimeSessionId: s.realtimeSessionId, sessionGeneration: s.sessionGeneration } : null
-  const runtime = createImageSkillRuntime({ provider: deps.images.provider, usable: deps.images.usable, enabled: deps.enabled, quality: deps.quality,
+  const runtime = createImageSkillRuntime({
+    ...(deps.magicMode ? { magic: { active: deps.magicMode, provider: createMagicImageProvider() } } : {}),
+    provider: deps.images.provider, usable: deps.images.usable, enabled: deps.enabled, quality: deps.quality,
     current: () => identity(deps.snapshot()), studioActive: deps.studio.active, studioCanUsePhoto: deps.studio.canUsePhoto, studioUsePhoto: deps.studio.usePhoto, studioClearPhoto: deps.studio.clearPhoto,
     capture: async () => {
       const frame = await deps.capture()

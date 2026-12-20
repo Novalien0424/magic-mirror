@@ -3,6 +3,8 @@ import { buildMemoryAcknowledgment, buildMemoryState, buildSpeechResponse, REALT
 
 interface Options {
   send(event: any): void
+  manualResponses?: boolean
+  onInstalled?(state: string): void
   baseInstructions: string
   turnDetection: Record<string, unknown>
   speakingStyle: string
@@ -35,6 +37,7 @@ export class MemoryDialogue {
       content: [{ type: 'input_text', text: REALTIME_PROMPTS.languageHints[language] }] } })
   }
   private configure(automatic: boolean, state = ''): Promise<string> {
+    automatic = automatic && !this.options.manualResponses
     const instructions = `${this.options.baseInstructions}\n\n${state}\n\n${REALTIME_PROMPTS.memoryRevision} ${++this.revision}`
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.update = undefined; reject(new Error('memory_state_unacknowledged')) }, 3000)
@@ -71,7 +74,7 @@ export class MemoryDialogue {
   reapply(): void {
     if (this.phase === 'closed' || this.active || !this.installed) return
     this.options.send({ type: 'session.update', session: { type: 'realtime', instructions: this.installed,
-      audio: { input: { turn_detection: { ...this.options.turnDetection, create_response: true } } } } })
+      audio: { input: { turn_detection: { ...this.options.turnDetection, create_response: !this.options.manualResponses } } } } })
   }
   async answer(itemId: string, reply: MemoryReply): Promise<void> {
     if (this.phase === 'receipting') {
@@ -89,6 +92,7 @@ export class MemoryDialogue {
       const installed = await this.configure(true, state)
       if (this.phase !== 'applying') return
       this.installed = installed
+      this.options.onInstalled?.(state)
       clearTimeout(this.timer); this.phase = 'idle'; this.question = undefined
       if (confirmed) this.options.report('memory_brief_installed')
       this.options.send({ type: 'response.create', response: confirmed ? buildMemoryAcknowledgment(reply, this.options.speakingStyle)

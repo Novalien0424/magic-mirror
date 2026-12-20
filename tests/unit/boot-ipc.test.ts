@@ -1,3 +1,4 @@
+import { LIVE_CONFIG } from '../../src/shared/live-config'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -1129,6 +1130,32 @@ describe('Phase 0 Task 8 Main boot and IPC RED contract', () => {
     expectNoPrivateSentinels({ failed, recovered, snapshot })
   })
 
+  it('exchanges a Live offer only once for an issued current Mirror visit', async () => {
+    const fixture = makeTrackedRendererWindows()
+    const identity = { realtimeSessionId: 'synthetic-live', sessionGeneration: 1 }
+    const snapshot = { configVersion: 7, fingerprint: 'synthetic-fingerprint', sdkVersion: '0.20.0',
+      realtimeDialogue: LIVE_CONFIG.model, inputTranscription: 'synthetic-transcribe', memoryExtractor: 'synthetic-model',
+      voice: 'cedar', reasoningEffort: 'low', turnDetectionProfile: 'semantic-vad', takenAt: FIXED_TIME }
+    const broker = vi.fn(async () => ({ ok: true, sdp: 'synthetic-answer' }))
+    const runtime = { ready: Promise.resolve(), snapshot: startingSnapshot, handleSimulator: async () => ({ op: 'success' as const }),
+      requestRealtimeClientSecret: async () => ({ identity, snapshot, clientSecret: { value: 'ek_synthetic-secret' } }),
+      isRealtimeSessionCurrent: (candidate: typeof identity) => candidate.realtimeSessionId === identity.realtimeSessionId
+        && candidate.sessionGeneration === identity.sessionGeneration }
+    const registered = registerTestIpcHandlers(runtime, fixture.windows, [], undefined, { openLiveSession: broker })
+    const mirror = { sender: fixture.mirrorSender, senderFrame: fixture.mirrorFrame }
+    const console = { sender: fixture.consoleSender, senderFrame: fixture.consoleFrame }
+    const open = registered.handlers.get(MIRROR_IPC_CHANNELS.openLiveSession)!
+    const offer = { identity, voice: 'cedar', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n',
+      instructions: 'Synthetic persona', backendInstructions: 'Synthetic backend', tools: [] }
+    expect(await open(mirror, offer)).toMatchObject({ ok: false, reason: 'live_session_stale' })
+    expect(await registered.handlers.get(MIRROR_IPC_CHANNELS.requestRealtimeClientSecret)!(mirror)).toMatchObject({ status: 'accepted' })
+    expect(await open(console, offer)).toMatchObject({ ok: false, reason: 'live_session_sender_rejected' })
+    expect(await open(mirror, { ...offer, voice: 'marin' })).toMatchObject({ ok: false, reason: 'live_session_stale' })
+    expect(await open(mirror, offer)).toEqual({ ok: true, sdp: 'synthetic-answer' })
+    expect(await open(mirror, offer)).toMatchObject({ ok: false, reason: 'live_session_stale' })
+    expect(broker).toHaveBeenCalledOnce()
+  })
+
   it('keeps exact Mirror and Console channel allowlists', () => {
     expect(MIRROR_IPC_CHANNELS).toEqual({
       reportRealtimeRuntimeOutcome: 'mirror:report-realtime-runtime-outcome',
@@ -1142,6 +1169,7 @@ describe('Phase 0 Task 8 Main boot and IPC RED contract', () => {
       getSnapshot: 'mirror:get-snapshot',
       snapshot: 'mirror:snapshot',
       requestRealtimeClientSecret: 'mirror:request-realtime-client-secret',
+      openLiveSession: 'mirror:open-live-session',
       interrupt: 'mirror:interrupt',
       avatarControl: 'mirror:avatar-control',
       reportAvatarRuntime: 'mirror:report-avatar-runtime',

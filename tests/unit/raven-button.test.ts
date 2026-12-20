@@ -75,7 +75,7 @@ describe('button queue decisions', () => {
     expect(Object.keys(BUTTON_SOUNDS).every(outcome => debounceAfter(music, outcome).action === 'music')).toBe(true)
   })
   it('lets a waiting STOP supersede earlier mode presses, and plays Basso for an expired press', () => {
-    for (const action of ['start', 'loop', 'console', 'studio', 'desktop', 'music', 'dance']) {
+    for (const action of ['start', 'loop', 'console', 'studio', 'magic', 'desktop', 'music', 'dance']) {
       expect(dropReason({ action, at: t }, none, t + 1000, true)).toBe('superseded_by_stop')
       expect(dropReason({ action, at: t - 121000 }, none, t, true)).toBe('superseded_by_stop') // no failure chime before the STOP
       expect(dropReason({ action, at: t }, none, t + 1000, false)).toBeNull()
@@ -87,6 +87,7 @@ describe('button queue decisions', () => {
     expect(buttonChime('debounced')).toBeNull()
     expect(buttonChime('stopped')).toBe('Tink')
     expect(buttonChime('studio_ready')).toBe('Glass')
+    expect(buttonChime('magic_ready')).toBe('Glass')
     expect(buttonChime('start_mode_failed', 'operator_command_timeout')).toBe('Basso')
   })
   it('lets a queued STOP end every mode acknowledgement wait, without a failure chime or TV wake', async () => {
@@ -97,7 +98,7 @@ describe('button queue decisions', () => {
       const mailbox = { now: () => Date.now(), monotonicNow: () => performance.now(), uuid: () => '00000000-0000-4000-8000-000000000000',
         wait: async () => undefined, prepare: async () => undefined, publish, readResponse: async () => null, cleanup: async () => undefined,
         cancelled: () => stopQueued(queue) }
-      for (const [action, command] of [['start', 'normal'], ['studio', 'studio'], ['console', 'show_console'], ['desktop', 'desktop'], ['loop', 'play_loop'], ['music', 'music_loop'], ['dance', 'dance_floor']]) {
+      for (const [action, command] of [['start', 'normal'], ['studio', 'studio'], ['magic', 'magic'], ['console', 'show_console'], ['desktop', 'desktop'], ['loop', 'play_loop'], ['music', 'music_loop'], ['dance', 'dance_floor']]) {
         const tv = vi.fn(), mode = vi.fn((sent: string) => sendOperatorCommand(sent, mailbox))
         const result = await operateMirrorControl(action, { app: async () => 'already_on', ready: async () => true, mode, tv, resetAudio: async () => 'jabra_output_70' })
         expect(mode).toHaveBeenCalledWith(command)
@@ -138,6 +139,7 @@ describe('Raven launchd button', () => {
     expect(parseQueuedRequest('{"action":"loop","at":6}')).toEqual({ action: 'loop', at: 6 })
     expect(parseQueuedRequest('{"action":"console","at":7}')).toEqual({ action: 'console', at: 7 })
     expect(parseQueuedRequest('{"action":"studio","at":8}')).toEqual({ action: 'studio', at: 8 })
+    expect(parseQueuedRequest('{"action":"magic","at":8}')).toEqual({ action: 'magic', at: 8 })
     expect(parseQueuedRequest('{"action":"desktop","at":9}')).toEqual({ action: 'desktop', at: 9 })
   })
   it.each(['kickstart', 'bootstrap'])('starts a stopped job through %s', async operation => {
@@ -313,25 +315,25 @@ describe('Raven launchd button', () => {
     expect(processes[0].command).toBe('/fixture/Electron App')
     expect(() => parseProcessSnapshot('partial process row')).toThrow('process_snapshot_invalid')
   })
-  it.each(['start', 'stop', 'loop', 'console', 'studio', 'desktop', 'music', 'dance'])('provides an executable canonical %s wrapper without launching it', action => {
+  it.each(['start', 'stop', 'loop', 'console', 'studio', 'magic', 'desktop', 'music', 'dance'])('provides an executable canonical %s wrapper without launching it', action => {
     const path = new URL(`../../deploy/macos/magic-mirror-${action}.sh`, import.meta.url)
     expect(statSync(path).mode & 0o111).not.toBe(0)
     expect(readFileSync(path, 'utf8')).toBe(`#!/bin/zsh\nset -eu\nexec /bin/zsh /Users/novalien0424/magic-mirror/deploy/macos/raven-button.sh ${action}\n`)
   })
   it('installs a signed wrapper for every Stream Deck key, with STUDIO under START', () => {
     const installer = readFileSync(new URL('../../deploy/macos/install-stream-deck-controls.sh', import.meta.url), 'utf8')
-    expect(installer.match(/^for action in (.+); do$/gm)).toEqual(Array(2).fill('for action in start stop loop console studio desktop music dance volume-up volume-down music-previous music-next; do'))
-    for (const [action, label] of [['start', 'Start'], ['stop', 'Stop'], ['loop', 'Play Loop'], ['console', 'Console'], ['studio', 'Studio'], ['desktop', 'Desktop'], ['music', 'Music Loop'], ['dance', 'Dance Floor'], ['volume-up', 'Volume Up'], ['volume-down', 'Volume Down'], ['music-previous', 'Previous Song'], ['music-next', 'Next Song']]) {
+    expect(installer.match(/^for action in (.+); do$/gm)).toEqual(Array(2).fill('for action in start stop loop console studio magic desktop music dance volume-up volume-down music-previous music-next; do'))
+    for (const [action, label] of [['start', 'Start'], ['stop', 'Stop'], ['loop', 'Play Loop'], ['console', 'Console'], ['studio', 'Studio'], ['magic', 'Original'], ['desktop', 'Desktop'], ['music', 'Music Loop'], ['dance', 'Dance Floor'], ['volume-up', 'Volume Up'], ['volume-down', 'Volume Down'], ['music-previous', 'Previous Song'], ['music-next', 'Next Song']]) {
       expect(installer).toContain(`    ${action}) label='${label} Magic Mirror' ;;`)
     }
     for (const key of ['volume-up', 'volume-down', 'music-next', 'music-previous']) {
       expect(readFileSync(new URL(`../../deploy/macos/magic-mirror-${key}.sh`, import.meta.url), 'utf8')).toContain(`raven-button.sh ${key}\n`)
     }
   })
-  it('switches the deck to its Playback/Music page from VIDEO/MUSIC LOOP and back from STOP', () => {
+  it('packages the Controls, Playback and Music pages with their correct navigation and STOP', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'mm-deck-')))
     try {
-      for (const name of ['Start', 'Stop', 'Play Loop', 'Console', 'Studio', 'Desktop', 'Music Loop', 'Dance Floor', 'Volume Up', 'Volume Down', 'Previous Song', 'Next Song']) mkdirSync(join(root, `${name} Magic Mirror.app`))
+      for (const name of ['Start', 'Stop', 'Play Loop', 'Console', 'Studio', 'Original', 'Desktop', 'Music Loop', 'Dance Floor', 'Volume Up', 'Volume Down', 'Previous Song', 'Next Song']) mkdirSync(join(root, `${name} Magic Mirror.app`))
       const built = spawnSync('/usr/bin/python3', [fileURLToPath(new URL('../../scripts/prepare-stream-deck-profile.py', import.meta.url)), root], { encoding: 'utf8' })
       expect(built.status).toBe(0)
       const listed = spawnSync('/usr/bin/unzip', ['-Z1', join(root, 'Magic Mirror.streamDeckProfile')], { encoding: 'utf8' }).stdout.split('\n')
@@ -349,10 +351,25 @@ describe('Raven launchd button', () => {
       }
       const main = keys('Magic Mirror'), playback = keys('Magic Mirror Playback')
       expect(Object.keys(main).sort()).toEqual(['0,0', '0,1', '1,0', '1,1', '2,0', '2,1', '3,0', '3,1'])
-      expect(main['0,1'].States[0].Title).toBe('STUDIO')
+      expect([0, 1].map(y => [0, 1, 2, 3].map(x => main[`${x},${y}`].States[0].Title))).toEqual([
+        ['MIRROR\nCHAT', 'MUSIC\nLOOP', 'VIDEO\nLOOP', 'CONTROLS'],
+        ['MAGIC\nMIRROR', 'STUDIO', 'DANCE\nFLOOR', 'STOP'],
+      ])
+      for (const [position, app] of Object.entries({ '0,0': 'Start', '0,1': 'Original', '1,1': 'Studio', '2,1': 'Dance Floor', '3,1': 'Stop' })) {
+        expect(main[position].UUID).toBe('com.elgato.streamdeck.system.open')
+        expect(main[position].Settings.path).toBe(`"${join(root, app + ' Magic Mirror.app')}"`)
+      }
+      const controls = keys('Magic Mirror Controls')
+      expect(main['3,0'].UUID).toBe('com.elgato.streamdeck.profile.rotate')
+      expect(main['3,0'].Settings.ProfileUUID).toBe(umbrellas.find(u => u.Name === 'Magic Mirror Controls')!.id)
+      expect(Object.keys(controls).sort()).toEqual(['0,0', '0,1', '1,0', '3,1'])
+      expect(controls['0,0'].Settings.path).toContain('Console Magic Mirror.app')
+      expect(controls['1,0'].Settings.path).toContain('Desktop Magic Mirror.app')
+      expect(controls['0,1'].UUID).toBe('com.elgato.streamdeck.profile.rotate')
+      expect(controls['0,1'].Settings.ProfileUUID).toBe(umbrellas.find(u => u.Name === 'Magic Mirror')!.id)
+      expect(target(controls['3,1'])).toEqual({ app: `"${join(root, 'Stop Magic Mirror.app')}"`, profile: 'Magic Mirror' })
       expect(target(main['2,0'])).toEqual({ app: `"${join(root, 'Play Loop Magic Mirror.app')}"`, profile: 'Magic Mirror Playback' })
-      expect(target(main['1,1'])).toEqual({ app: `"${join(root, 'Music Loop Magic Mirror.app')}"`, profile: 'Magic Mirror Music' })
-      expect(main['3,1'].UUID).toBe('com.elgato.streamdeck.system.open')
+      expect(target(main['1,0'])).toEqual({ app: `"${join(root, 'Music Loop Magic Mirror.app')}"`, profile: 'Magic Mirror Music' })
       expect(Object.keys(playback).sort()).toEqual(['0,0', '0,1', '3,1'])
       expect(playback['0,0'].Settings.path).toContain('Volume Up Magic Mirror.app')
       expect(playback['0,1'].Settings.path).toContain('Volume Down Magic Mirror.app')

@@ -501,7 +501,7 @@ describe('ConfigService contract', () => {
     expect(resource.schemaVersion).not.toBe(resource.configVersion)
     expect(resource).toEqual({
       schemaVersion: CURRENT_CONFIG_SCHEMA_VERSION,
-      configVersion: 8,
+      configVersion: 10,
       persona: {
         name: 'mock-persona-v1',
         instructions: 'mock-persona-instructions-v1',
@@ -511,9 +511,9 @@ describe('ConfigService contract', () => {
       turnDetectionProfile: 'server-vad-noisy',
       idleSeconds: 300,
       aiModels: {
-        realtimeDialogue: { modelId: 'gpt-realtime-2.1-mini' },
+        realtimeDialogue: { modelId: 'gpt-live-1.2' },
         inputTranscription: { modelId: 'gpt-live-transcribe' },
-        memoryExtractor: { modelId: 'gpt-6.1-sol' },
+        memoryExtractor: { modelId: 'gpt-6-astra' },
       },
       wake: {
         phrase: '魔鏡阿魔鏡',
@@ -562,9 +562,9 @@ describe('ConfigService contract', () => {
     }
     walkKeys(resource)
     const aiModels = resource.aiModels as Record<string, { modelId: string }>
-    expect(aiModels.realtimeDialogue.modelId).toBe('gpt-realtime-2.1-mini')
+    expect(aiModels.realtimeDialogue.modelId).toBe('gpt-live-1.2')
     expect(aiModels.inputTranscription.modelId).toBe('gpt-live-transcribe')
-    expect(aiModels.memoryExtractor.modelId).toBe('gpt-6.1-sol')
+    expect(aiModels.memoryExtractor.modelId).toBe('gpt-6-astra')
     expect(Object.values(aiModels).every(({ modelId }) => !modelId.startsWith('mock-'))).toBe(true)
     const production = await Promise.all([
       readFile(resolve(process.cwd(), 'src/main/config-service.ts'), 'utf8'),

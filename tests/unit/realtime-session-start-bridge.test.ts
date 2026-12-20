@@ -1,3 +1,4 @@
+import type { LiveSessionOffer } from '../../src/shared/bridge'
 import { describe, expect, it, vi } from 'vitest'
 
 import { bootSequence } from '../../src/main/boot'
@@ -226,6 +227,7 @@ vi.mock('electron', () => ({
 }))
 
 type MirrorBridgeLike = {
+  openLiveSession(offer: LiveSessionOffer): Promise<unknown>
   requestRealtimeClientSecret(): Promise<unknown>
   reportRealtimeMetadata(report: unknown): void
   captureCamera(identity: { realtimeSessionId: string; sessionGeneration: number }): Promise<unknown>
@@ -241,6 +243,17 @@ function mirrorBridge(): Promise<MirrorBridgeLike> {
 }
 
 describe('P1-U7 C2 atomic session-start bridge', () => {
+  it('forwards only the Live offer and returns bounded answers or metadata', async () => {
+    const bridge = await mirrorBridge()
+    const offer = { identity: { realtimeSessionId: SESSION_ID, sessionGeneration: 1 },
+      voice: 'cedar', sdp: 'v=0', instructions: 'Synthetic instructions', backendInstructions: 'Synthetic backend', tools: [] }
+    electronHarness.invoke.mockResolvedValueOnce({ ok: true, sdp: 'v=0', providerId: 'internal' })
+    expect(await bridge.openLiveSession(offer)).toEqual({ ok: true, sdp: 'v=0' })
+    expect(electronHarness.invoke).toHaveBeenLastCalledWith('mirror:open-live-session', offer)
+    electronHarness.invoke.mockResolvedValueOnce({ ok: false, reason: 'private provider output' })
+    expect(await bridge.openLiveSession(offer)).toEqual({ ok: false, reason: 'live_session_invalid_answer' })
+  })
+
   it('passes full-HD snapshots through the preload unchanged and rejects malformed or oversized frames', async () => {
     const bridge = await mirrorBridge(), identity = { realtimeSessionId: SESSION_ID, sessionGeneration: 1 }
     function frame(byteLength = CAMERA_SNAPSHOT_MAX_JPEG_BYTES) {

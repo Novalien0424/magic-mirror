@@ -43,6 +43,33 @@ export async function createProcessedRealtimeAudioOutput(input: CreateRealtimeAu
     audioElement: element, analyser: graph.speechAnalyser, completionAnalyser: graph.completionAnalyser,
     sink: context as AudioContext & { setSinkId(id: string): Promise<void> },
     attachAnalyserTap, waitForTail,
+    attachLive(stream, enabled, speaking) {
+      // Both receivers feed the avatar's single effects chain and selected output.
+      // Observe actual samples before the gate, since Live has no speech-end event.
+      const remote = context.createMediaStreamSource(stream), analyser = context.createAnalyser()
+      const gate = context.createGain(), delay = context.createDelay(0.1)
+      delay.delayTime.value = 0.055
+      gate.gain.value = 0
+      analyser.fftSize = 2048
+      remote.connect(analyser); analyser.connect(delay); delay.connect(gate); gate.connect(graph.input)
+      void context.resume().catch(() => input.onDegraded?.('voice_audio_context_resume_failed'))
+      let active = false, last = 0, blocked = false
+      const samples = new Float32Array(analyser.fftSize)
+      const timer = setInterval(() => {
+        if (disposed) return
+        analyser.getFloatTimeDomainData(samples)
+        const signal = samples.some(x => Math.abs(x) > 0.002)
+        const now = performance.now(), allowed = enabled()
+        if (signal) { last = now; if (!allowed) blocked = true }
+        if (now - last > 300) blocked = false
+        const next = allowed && !blocked && (signal || active && now - last < 320)
+        if (next === active) return
+        active = next
+        gate.gain.value = active ? 1 : 0
+        speaking(active)
+      }, 16)
+      return () => { clearInterval(timer); remote.disconnect(); analyser.disconnect(); delay.disconnect(); gate.disconnect() }
+    },
     async playRecorded(samples, sampleRate, signal) {
       const cancelled = (): DOMException => new DOMException('Audio playback cancelled', 'AbortError')
       const token = ++generation

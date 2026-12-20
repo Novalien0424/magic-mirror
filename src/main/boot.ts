@@ -1,3 +1,4 @@
+import { LIVE_CONFIG } from '../shared/live-config'
 import { createHash } from 'node:crypto'
 import { avatarSessionSettings, type AvatarSessionSettings } from '../shared/avatar-prompt'
 import { DEFAULT_AVATAR_SKILLS, imageGenerationEnabled, type AvatarSkills } from '../shared/avatar-skills'
@@ -298,6 +299,7 @@ export interface BootRuntime {
   readonly telemetry: Pick<Telemetry, 'emit'>
   readonly console: ConsoleDataPlane
   requestRealtimeClientSecret(): Promise<Readonly<RealtimeSessionStartBundle>>
+  isRealtimeSessionCurrent(identity: RealtimeSessionIdentity): boolean
   /** Main authorization uses the same immutable assignment issued to this session. */
   getAvatarSkillsForRuntime(identity?: RealtimeSessionIdentity): Readonly<AvatarSkills>
   /** Main-only live-smoke provenance seam; never exposed through renderer IPC. */
@@ -1361,10 +1363,15 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
 
     let issueResult: PromiseLike<unknown>
     try {
-      issueResult = options.clientSecretBroker.issue({
-        modelId: activeModelSettings.realtimeDialogue,
-        signal: cycle.abort.signal,
-      })
+      const broker = options.clientSecretBroker
+      const modelId = activeModelSettings.realtimeDialogue
+      const signal = cycle.abort.signal
+      issueResult = modelId === LIVE_CONFIG.model
+        ? broker.probeModelAvailability({ modelId, signal }).then(result => {
+          if (result.status !== 'available' || signal.aborted) throw Error('live_session_model_unavailable')
+          return broker.issue({ modelId: LIVE_CONFIG.cueModel, signal })
+        })
+        : broker.issue({ modelId, signal })
     } catch {
       settleRecoveryProbe(cycle, timer, false)
       return
@@ -2194,7 +2201,7 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
     const requestedMode = options.mirrorModeForSession?.(identity)
     const mode = skills.imageGeneration ? requestedMode : 'conversation'
     const avatarSettings = withMedia && mode ? { ...withMedia, experience: { ...(withMedia.experience ?? sessionExperience(defaultExperience())),
-      defaultMode: mode === 'studio' ? 'portrait_studio' as const : 'conversation' as const } } : withMedia
+      defaultMode: mode === 'studio' ? 'portrait_studio' as const : mode } } : withMedia
     const issuer = createRealtimeSessionStartBundleIssuer({
       getPublishedSessionModelSnapshot: () => snapshot,
       getRealtimeSessionIdentity: () => identity,
@@ -2976,6 +2983,12 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
     ready,
     console: consoleDataPlane,
     requestRealtimeClientSecret,
+    isRealtimeSessionCurrent: identity => {
+      const current = currentRealtimeSessionIdentity()
+      return !runtimeStopped && !options.operatorLoopActive?.()
+        && current?.realtimeSessionId === identity.realtimeSessionId
+        && current.sessionGeneration === identity.sessionGeneration
+    },
     getPublishedSessionModelSnapshotForDiagnostics,
     getPublishedWakeConfigForRuntime,
     getPublishedSceneConfigForRuntime,

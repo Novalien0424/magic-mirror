@@ -65,6 +65,7 @@ export class RealtimeAudioOutputDisposalError extends Error {
 }
 
 export interface RealtimeAudioOutput {
+  readonly attachLive?: import('./live-session').LiveOutput
   readonly updateEffects?: (settings: import('../../shared/voice-effects').VoiceEffects) => Promise<void>
   readonly sink?: { setSinkId(id: string): Promise<void> }
   readonly completionAnalyser?: AnalyserNode

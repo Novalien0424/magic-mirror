@@ -990,7 +990,7 @@ input[aria-invalid="true"] { border-color: #e8a394; }
 .studio-status__preview img { display: block; max-width: min(100%, 360px); height: auto; border: 1px solid #354951; border-radius: 8px; }
 .studio-status__preview figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .5rem; color: #bbc9d7; }
 .studio-live__result:empty { padding: 0; border: 0; }
-.studio-live__switch { display: inline-flex; gap: .25rem; }
+.studio-live__switch { display: inline-flex; flex-wrap: wrap; gap: .25rem; }
 .runtime-status__mode { margin-left: .4rem; padding: .05rem .4rem; border: 1px solid #8ed8f0; border-radius: 999px; color: #cfefff; font-size: .8rem; }
 @media (max-width: 700px) {
   .studio-status__facts { grid-template-columns: minmax(0, 1fr); }

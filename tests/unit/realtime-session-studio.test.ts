@@ -5,7 +5,7 @@ import type { PortraitImageProvider } from '../../src/main/studio/image-provider
 import { createStudioRuntime } from '../../src/main/studio/studio-runtime'
 import { createRealtimeSession, type CreateRealtimeSessionInput, type RealtimeSessionDependencies } from '../../src/renderer/realtime/realtime-session-adapter'
 import { createDeterministicRealtimeTransport } from '../../src/renderer/realtime/realtime-transport'
-import { avatarProfileSessionSettings } from '../../src/shared/avatar-prompt'
+import { avatarProfileSessionSettings, parseAvatarSessionSettings } from '../../src/shared/avatar-prompt'
 import { avatarCatalogFor } from '../../src/shared/avatar-profiles'
 import { defaultExperience, type StudioReply, type StudioRequest } from '../../src/shared/portrait-studio'
 import type { SessionModelSnapshot, MirrorConfig } from '../../src/shared/types'
@@ -305,6 +305,25 @@ describe('Portrait Studio in the Realtime session', () => {
     try { await vi.waitFor(() => expect(responses(p).some(r => (r.metadata as Record<string, unknown>)?.mirror_image === 'reveal')).toBe(true), { timeout: 200 }) }
     finally { await handle.close('test_complete') }
   })
+  it('gives Magic Mirror only portrait, dismissal, language and sleep tools, preserving the visitor language', async () => {
+    const p = probe(), image = vi.fn(async () => ({ status: 'accepted' as const, code: 'image_consent_pending' }))
+    const base = avatar()
+    const parsed = parseAvatarSessionSettings({ ...base, experience: { ...base.experience!, defaultMode: 'magic' } })
+    expect(parsed?.experience?.defaultMode).toBe('magic')
+    const { handle } = session(p, () => accepted('studio_started'), { avatar: parsed!, onImageRequest: image })
+    try {
+      expect(p.agents).toHaveLength(1)
+      const agent = p.agents[0]!
+      expect(agent.instructions).toContain('who is the fairest of them all')
+      expect(agent.instructions).toContain('Who would you like to become?')
+      expect(agent.tools.map(t => t.name).sort()).toEqual(['create_image', 'dismiss_image', 'edit_image', 'return_to_dormant', 'set_reply_language'])
+      p.event({ type: 'input_audio_buffer.speech_started', item_id: 'wish' })
+      p.event({ type: 'input_audio_buffer.committed', item_id: 'wish' })
+      await call(tool(agent, 'create_image'), { prompt: 'an astronaut', picture: 'portrait', source: 'photo', language: 'en' })
+      expect(image).toHaveBeenCalledWith({ action: 'generate', prompt: 'an astronaut', picture: 'portrait', source: 'photo', language: 'en' }, ID)
+    } finally { await handle.close('test_complete') }
+  })
+
   it('uses native image tools without swapping the Conversation agent and excludes drawing from learning', async () => {
     const p = probe(), image = vi.fn(async () => ({ status: 'accepted' as const, code: 'image_started' }))
     const { memoryInput } = session(p, () => accepted('studio_started'), { onImageRequest: image })

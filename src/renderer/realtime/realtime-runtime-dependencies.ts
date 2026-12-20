@@ -152,6 +152,7 @@ function adaptRealtimeAudioOutput(
 }
 
 export interface CreateRealtimeRuntimeOwnerDependenciesInput {
+  readonly openLiveSession?: CreateRealtimeSessionInput['openLiveSession']
   readonly onMemory?: CreateRealtimeSessionInput['onMemory']
   readonly onMemoryInput?: CreateRealtimeSessionInput['onMemoryInput']
   readonly onMemoryReset?: CreateRealtimeSessionInput['onMemoryReset']
@@ -305,6 +306,8 @@ export function createRealtimeRuntimeOwnerDependencies(
         ...(greet && input.waitForWakePresentation ? { waitForWakePresentation: input.waitForWakePresentation } : {}),
         ...(dialogue?.sleepFarewell !== undefined ? { sleepFarewell: dialogue.sleepFarewell } : {}),
         snapshot: bundle.snapshot,
+        openLiveSession: input.openLiveSession,
+        attachLive: outputs.get(audioElement)?.attachLive,
         clientSecret: bundle.clientSecret,
         mediaStream: stream,
         audioElement,

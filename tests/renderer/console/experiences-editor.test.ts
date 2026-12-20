@@ -316,6 +316,8 @@ describe('Portrait Studio status panel', () => {
     const html = renderToStaticMarkup(React.createElement(StudioLiveControls, { bridge: { studio }, bridgeAvailable: true, lifecycle: 'dormant', visible: true }))
     expect(html).toContain('>Mirror mode</h2>')
     expect(html).toMatch(/<button type="button"[^>]*aria-pressed="false" disabled=""[^>]*>Conversation<\/button>/)
+    expect(html).toMatch(/<button type="button"[^>]*disabled=""[^>]*>Magic Mirror<\/button>/)
+    expect(studioActionText('mirror_mode_magic')).toContain('Magic Mirror')
     expect(html).toMatch(/<button type="button"[^>]*disabled=""[^>]*>Interactive Studio<\/button>/)
     expect(html).toContain('wakes to 「the studio wake phrase」')
     expect(html).not.toContain('Back to conversation')

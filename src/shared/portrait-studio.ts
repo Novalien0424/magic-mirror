@@ -4,7 +4,7 @@ import { speechScriptIssue } from './speech-script.ts'
 
 export type ExperienceMode = 'conversation' | 'portrait_studio'
 /** The Mirror's explicit switch (Main-owned, persisted); `studio` makes every wake start the Interactive Studio. */
-export type MirrorMode = 'conversation' | 'studio'
+export type MirrorMode = 'conversation' | 'studio' | 'magic'
 export type StudioSlot = 'subject' | 'setting' | 'mood' | 'palette' | 'companion' | 'style' | 'detail'
 export type StudioQuality = 'low' | 'medium' | 'high'
 export type StudioLanguage = 'zh' | 'en'
@@ -198,7 +198,7 @@ export interface AvatarExperience {
 }
 /** Renderer-visible subset: no guest names. */
 export interface SessionExperience {
-  defaultMode: ExperienceMode
+  defaultMode: ExperienceMode | 'magic'
   visitorMayRequest: boolean
   afterPortrait: 'continue' | 'farewell'
   studio: StudioSettings
@@ -341,9 +341,9 @@ export function sessionExperience(experience: AvatarExperience): SessionExperien
 
 export function parseSessionExperience(value: unknown): SessionExperience | null {
   if (!record(value) || !exact(value, ['defaultMode', 'visitorMayRequest', 'afterPortrait', 'studio', 'guestMatch'])) return null
-  const parsed = parseAvatarExperience({ defaultMode: value.defaultMode, visitorMayRequest: value.visitorMayRequest,
+  const parsed = parseAvatarExperience({ defaultMode: value.defaultMode === 'magic' ? 'conversation' : value.defaultMode, visitorMayRequest: value.visitorMayRequest,
     afterPortrait: value.afterPortrait, studio: value.studio, guests: { names: [], match: value.guestMatch } })
-  return parsed ? { ...sessionExperience(parsed), guestMatch: parsed.guests.match } : null
+  return parsed ? { ...sessionExperience(parsed), ...(value.defaultMode === 'magic' ? { defaultMode: 'magic' as const } : {}), guestMatch: parsed.guests.match } : null
 }
 
 // ---------- Tool requests (renderer → Main) and replies ----------
@@ -540,7 +540,7 @@ export function parseStudioConsoleCommand(value: unknown): StudioConsoleCommand 
     return exact(value, ['action', 'name', 'guests']) && validGuestName(value.name) && guests
       ? { action: 'match_name', name: value.name, guests } : null
   }
-  if (record(value) && value.action === 'mode') return exact(value, ['action', 'mode']) && (value.mode === 'conversation' || value.mode === 'studio')
+  if (record(value) && value.action === 'mode') return exact(value, ['action', 'mode']) && (value.mode === 'conversation' || value.mode === 'studio' || value.mode === 'magic')
     ? { action: 'mode', mode: value.mode } : null
   return record(value) && exact(value, ['action']) && ['status', 'start', 'exit', 'end', 'test'].includes(value.action as string)
     ? { action: value.action as Exclude<StudioConsoleCommand['action'], 'mode' | 'match_name'> } : null

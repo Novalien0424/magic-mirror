@@ -1,3 +1,4 @@
+import { LIVE_CONFIG } from '../../shared/live-config'
 import { randomUUID } from 'node:crypto'
 import { voicePreviewRequestSchema, type VoicePreviewResult } from '../../shared/voice-preview'
 import type { SessionModelSnapshot } from '../../shared/types'
@@ -49,7 +50,7 @@ export function createVoicePreviewLease(options: {
         })
         const base = await Promise.race([options.snapshot(), cancelled])
         if (!base || token !== current) return { ok: false, reason: 'voice_preview_preempted' }
-        const snapshot = Object.freeze({ ...base, voice: parsed.data.voice, voiceSpeed: parsed.data.voiceSpeed,
+        const snapshot = Object.freeze({ ...base, realtimeDialogue: base.realtimeDialogue === LIVE_CONFIG.model ? LIVE_CONFIG.cueModel : base.realtimeDialogue, voice: parsed.data.voice, voiceSpeed: parsed.data.voiceSpeed,
           voiceEffects: Object.freeze({ ...parsed.data.voiceEffects }) })
         const issued = await Promise.race([options.broker.issue({ modelId: snapshot.realtimeDialogue, signal: abort.signal }), cancelled])
         if (!issued || token !== current || !options.isDormant()) {

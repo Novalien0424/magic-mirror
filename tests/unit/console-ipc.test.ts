@@ -430,6 +430,7 @@ describe('Phase 0 Task 9 Gate 9A.1 Console IPC RED contract', () => {
       ready: 'boot:renderer-ready',
     }))
     expect(MIRROR_IPC_CHANNELS).toEqual({
+      openLiveSession: 'mirror:open-live-session',
       mediaSkill: 'mirror:media-skill',
       findMedia: 'mirror:find-media',
       searchYoutube: 'mirror:search-youtube',

@@ -8,22 +8,71 @@ import { defaultExperience } from '../../src/shared/portrait-studio'
 
 const ID = { realtimeSessionId: 'visit-a', sessionGeneration: 1 }
 const ok = (): PortraitImageResult => ({ ok: true, image: Buffer.from('synthetic-png'), mimeType: 'image/png', elapsedMs: 1 })
-function harness(enabled = true) {
+function harness(enabled = true, magic = false) {
   const views: (ImageSkillView | null)[] = [], events: ImageSkillEvent[] = [], reports: string[] = []
   let current: typeof ID | null = ID
   const provider = { generate: vi.fn<PortraitImageProvider['generate']>(async () => ok()), edit: vi.fn<PortraitImageProvider['edit']>(async () => ok()) }
   const capture = vi.fn(async () => ({ bytes: Buffer.from('synthetic-photo'), mimeType: 'image/jpeg' as const }))
   const studioUsePhoto = vi.fn<(identity: typeof ID, photo: SkillImage) => boolean>(() => true), studioActive = vi.fn(() => false), studioCanUsePhoto = vi.fn(() => true)
   const activity = vi.fn(), quality = vi.fn(async () => 'medium' as const), usable = vi.fn(async () => true)
-  const runtime = createImageSkillRuntime({ provider, usable, quality, enabled: () => enabled, current: () => current, capture,
+  const api = { usable: vi.fn(async () => true), edit: vi.fn<PortraitImageProvider['edit']>(async () => ok()) }
+  const runtime = createImageSkillRuntime({ magic: { active: () => magic, provider: api }, provider, usable, quality, enabled: () => enabled, current: () => current, capture,
     studioActive, studioCanUsePhoto, studioUsePhoto, dispatch: view => views.push(view), event: event => events.push(event), report: reason => reports.push(reason), activity })
-  return { runtime, provider, capture, studioUsePhoto, studioActive, studioCanUsePhoto, activity, quality, usable, views, events, reports,
+  return { runtime, api, provider, capture, studioUsePhoto, studioActive, studioCanUsePhoto, activity, quality, usable, views, events, reports,
     request: (source: 'description' | 'photo' = 'description') => runtime.handle({ action: 'generate', prompt: 'A wizard in a forest', picture: 'portrait', source, language: 'en' }, ID),
     consent: () => events.filter((e): e is Extract<ImageSkillEvent, { event: 'consent' }> => e.event === 'consent').at(-1)!,
     end() { current = null; runtime.syncIdentity(null) } }
 }
 afterEach(() => vi.useRealTimers())
 describe('shared image skill ownership and photo consent', () => {
+  it.each(['FAIREST', 'an astronaut'])('uses only the approved photo for a Magic Mirror wish (%s)', async prompt => {
+    vi.useFakeTimers()
+    const h = harness(true, true)
+    expect(await h.request('description')).toMatchObject({ code: 'image_magic_photo_required' })
+    expect(await h.runtime.handle({ action: 'generate', prompt, picture: 'portrait', source: 'photo', language: 'en' }, ID))
+      .toMatchObject({ code: 'image_consent_pending' })
+    const { ticket } = h.consent()
+    expect(h.capture).not.toHaveBeenCalled()
+    await h.runtime.handle({ action: 'consent_ready', ticket }, ID)
+    await h.runtime.handle({ action: 'photo_reply', ticket, text: 'Use my photo', itemId: 'permit' }, ID)
+    expect(h.api.edit).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(IMAGE_SKILL.countdownMs)
+    expect(h.capture).toHaveBeenCalledOnce()
+    expect(h.api.edit).toHaveBeenCalledOnce()
+    const call = h.api.edit.mock.calls[0]![0]
+    expect(call.image).toEqual(Buffer.from('synthetic-photo'))
+    expect(call.prompt).toContain('Preserve their actual face')
+    expect(call.prompt).toContain(prompt === 'FAIREST' ? 'golden light' : '"an astronaut"')
+    expect(h.events.at(-1)).toMatchObject({ event: 'ready' })
+    await h.runtime.handle({ action: 'edit', prompt: 'change the lighting', language: 'en' }, ID)
+    expect(h.api.edit.mock.calls[1]![0].image).toEqual(Buffer.from('synthetic-png'))
+    expect(h.capture).toHaveBeenCalledOnce()
+    expect(h.provider.edit).not.toHaveBeenCalled()
+    expect(h.provider.generate).not.toHaveBeenCalled()
+    expect(h.usable).not.toHaveBeenCalled()
+    h.end()
+  })
+  it('does not request a photo or fall back to Studio without API access', async () => {
+    const h = harness(true, true)
+    h.api.usable.mockResolvedValue(false)
+    expect(await h.request('photo')).toMatchObject({ code: 'image_auth_required' })
+    expect(h.consent()).toBeUndefined()
+    expect(h.capture).not.toHaveBeenCalled()
+    expect(h.usable).not.toHaveBeenCalled()
+  })
+  it.each(['decline', 'switch'])('takes no photo after Magic Mirror cancellation (%s)', async reason => {
+    vi.useFakeTimers()
+    const h = harness(true, true)
+    await h.request('photo')
+    const { ticket } = h.consent()
+    await h.runtime.handle({ action: 'consent_ready', ticket }, ID)
+    await h.runtime.handle({ action: 'photo_reply', ticket, text: reason === 'decline' ? 'cancel' : 'use my photo', itemId: 'reply' }, ID)
+    if (reason === 'switch') h.runtime.close('image_mode_changed')
+    await vi.runAllTimersAsync()
+    expect(h.capture).not.toHaveBeenCalled()
+    expect(h.api.edit).not.toHaveBeenCalled()
+    expect(h.views.at(-1)).toBeNull()
+  })
   it('denies image effects when disabled but keeps ordinary camera permission and cleanup available', async () => {
     const h = harness(false)
     for (const source of ['description', 'photo'] as const) expect(await h.request(source)).toMatchObject({ code: 'image_skill_disabled' })

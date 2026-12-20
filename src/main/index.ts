@@ -1,3 +1,5 @@
+import { LIVE_CONFIG } from '../shared/live-config'
+import { createLiveSessionBroker } from './realtime/live-session-broker'
 import { allowPromptWindow } from '../shared/prompt-window'
 import { createWebConsoleRegistry, parseWebConsoleConfig, startWebConsole } from './web-console'
 import { createOperatorLoop } from './operator-loop'
@@ -1575,7 +1577,15 @@ void app.whenReady().then(async () => {
   })
   void configureWakeRuntime(runtime)
   // Interactive Studio listens for its own wake phrase; each switch reloads the wake listener.
-  mirrorMode.subscribe(() => { void configureWakeRuntime(runtime) })
+  mirrorMode.subscribe((mode, previous) => {
+    // Magic Mirror uses a dedicated tool set. End the old visit before listening again.
+    void (async () => {
+      if ((mode === 'magic' || previous === 'magic') && ['active', 'activating'].includes(runtime.snapshot().lifecycle)) {
+        await runtime.suspendForOperatorLoop?.()
+      }
+      await configureWakeRuntime(runtime)
+    })().catch(() => marker('MIRROR_MODE', { reason: 'mirror_mode_transition_failed' }))
+  })
   void configureAvatarRuntime(runtime)
     .catch(() => reportMainDegradation('avatar', 'avatar_configuration_failed', 'avatar_config_refresh_failed'))
 
@@ -1609,7 +1619,9 @@ void app.whenReady().then(async () => {
       || operatorLoop?.view().snapshot.mode !== 'dance' || current.signal.aborted) return null
     current.claimed = true
     try {
-      const snapshot = await runtime.getPublishedSessionModelSnapshotForDiagnostics()
+      const published = await runtime.getPublishedSessionModelSnapshotForDiagnostics()
+      const snapshot = published.realtimeDialogue === LIVE_CONFIG.model
+        ? Object.freeze({ ...published, realtimeDialogue: LIVE_CONFIG.cueModel }) : published
       const config = await runtime.getPublishedSceneConfigForRuntime()
       const avatar = config.avatarCatalog?.avatars.find(a => a.id === config.avatarCatalog?.activeAvatarId)
       if (!avatar || welcomeWait !== current) return null
@@ -1724,12 +1736,12 @@ void app.whenReady().then(async () => {
         if (success) { hideConsoleWindow(); showMirrorWindow() }
         return success
       }
-      if (action === 'studio' && !runtime.getAvatarSkillsForRuntime(skillOwner).imageGeneration) {
+      if ((action === 'studio' || action === 'magic') && !runtime.getAvatarSkillsForRuntime(skillOwner).imageGeneration) {
         marker('OPERATOR_CONTROL', { reason: 'studio_skill_disabled' }); return false
       }
       // START selects Conversation and INTERACTIVE STUDIO selects the studio, set before
       // the avatar returns so a fast wake already sees it. PLAY LOOP keeps the switch.
-      if (action !== 'play_loop' && action !== 'music_loop' && action !== 'dance_floor' && !mirrorMode.set(action === 'studio' ? 'studio' : 'conversation', 'operator')) return false
+      if (action !== 'play_loop' && action !== 'music_loop' && action !== 'dance_floor' && !mirrorMode.set(action === 'studio' || action === 'magic' ? action : 'conversation', 'operator')) return false
       // MUSIC LOOP plays the folder's own files. Pressed while a subfolder already plays, it keeps
       // that music (owner 2026-11-14: the deck had fallen back to the main keys, and the press that
       // brought the Music page back restarted at the first song); STOP, then MUSIC LOOP, returns to
@@ -1741,7 +1753,7 @@ void app.whenReady().then(async () => {
       void publishMusicFolders()
       if (!success) return false
       // START and STUDIO return the next conversation to the Jabra's normal level.
-      if (action === 'normal' || action === 'studio') jabraVoiceLevel?.arm()
+      if (action === 'normal' || action === 'studio' || action === 'magic') jabraVoiceLevel?.arm()
       hideConsoleWindow()
       // MusicLoop is audio-only and independent of the TV (owner 2026-10-31): with the
       // panel off the black Mirror simply stays hidden.
@@ -1994,7 +2006,7 @@ void app.whenReady().then(async () => {
         return Promise.resolve(qaPortraitFixture)
       })()
       : phase4QaEnabled && process.env['MIRROR_RAVEN_CONVERSATION_QA'] === '1' && !physicalDeviceQa && !nativeCameraJourneyQa
-      ? windows.get('mirror')!.webContents.executeJavaScript(['image_skill', 'portrait_studio'].includes(process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] ?? '')
+      ? windows.get('mirror')!.webContents.executeJavaScript(['image_skill', 'portrait_studio', 'live_astronaut'].includes(process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] ?? '')
         ? `(()=>{const c=document.createElement('canvas');c.width=1920;c.height=1080;const x=c.getContext('2d');x.fillStyle='#e8e0d2';x.fillRect(0,0,1920,1080);x.fillStyle='#354e84';x.fillRect(660,760,600,320);x.fillStyle='#d8a278';x.beginPath();x.ellipse(960,450,220,300,0,0,Math.PI*2);x.fill();x.fillStyle='#30271f';for(const cx of [880,1040]){x.beginPath();x.arc(cx,410,22,0,Math.PI*2);x.fill()}x.strokeStyle='#713e36';x.lineWidth=16;x.beginPath();x.arc(960,530,85,0,Math.PI);x.stroke();return {dataUrl:c.toDataURL('image/jpeg',.95),width:1920,height:1080,faceCount:1}})()`
         : `(()=>{const c=document.createElement('canvas');c.width=640;c.height=480;const x=c.getContext('2d');x.fillStyle='white';x.fillRect(0,0,640,480);x.fillStyle='blue';x.fillRect(60,140,160,160);x.fillStyle='yellow';x.beginPath();x.arc(460,220,80,0,Math.PI*2);x.fill();return {dataUrl:c.toDataURL('image/jpeg',.8),width:640,height:480}})()`)
       : (cameraTracking?.capture() ?? Promise.resolve(null)).then(frame => {
@@ -2041,6 +2053,7 @@ void app.whenReady().then(async () => {
       return wakeCalibration!.command(command)
     },
     voicePreview,
+    openLiveSession: createLiveSessionBroker({ credentialSource }),
     getWakeInput: () => wakeSupervisor?.snapshot().input,
     ipcMain: webConsoleRegistry.registrar,
     runtime,

@@ -5,17 +5,18 @@ import { IMAGE_SKILL, type ImageSkillEvent, type ImageSkillReply, type ImageSkil
 import type { CameraSnapshot } from '../../src/shared/camera-tracking'
 import type { StudioIpc } from '../../src/main/studio/studio-ipc'
 
+vi.mock('../../src/main/environment-credential-source', () => ({ createEnvironmentCredentialSource: () => ({ get: async () => 'synthetic' }) }))
 const decoder = vi.hoisted(() => ({ empty: false, width: 1920, height: 1080, crops: [] as unknown[], cropEmpty: false }))
 vi.mock('electron', () => ({ nativeImage: { createFromDataURL: () => ({ isEmpty: () => decoder.empty,
   getSize: () => ({ width: decoder.width, height: decoder.height }),
   crop: (rect: unknown) => { decoder.crops.push(rect); return { isEmpty: () => decoder.cropEmpty, toJPEG: (quality: number) => Buffer.from(`person-${quality}`) } } }) } }))
 const identity = { realtimeSessionId: 'synthetic-visit', sessionGeneration: 1 }
-function harness(frame: CameraSnapshot | null, enabled = true) {
+function harness(frame: CameraSnapshot | null, enabled = true, magic = false) {
   const events: ImageSkillEvent[] = [], report = vi.fn(), capture = vi.fn(async () => frame)
   const provider = { edit: vi.fn(async () => ({ ok: true as const, image: Buffer.from('art'), mimeType: 'image/png' as const, elapsedMs: 1 })), generate: vi.fn() }
   let handler!: (event: unknown, ...args: unknown[]) => unknown
   const runtime = registerImageSkillIpc({ ipcMain: { handle: (_channel, fn) => { handler = fn } }, authorize: event => event === 'mirror',
-    snapshot: () => ({ lifecycle: 'active', ...identity }), enabled: () => enabled,
+    snapshot: () => ({ lifecycle: 'active', ...identity }), enabled: () => enabled, magicMode: () => magic,
     images: { concepts: { select: async () => ({ ok: true, concept: SAMPLE_STUDIO_CONCEPT, elapsedMs: 0 }) }, provider, usable: async () => true, status: async () => ({ status: 'signed_in' }) }, studio: {
       active: () => false, canUsePhoto: () => false, usePhoto: () => false, clearPhoto: () => false } as unknown as StudioIpc,
     quality: async () => 'medium', capture, report, activity: vi.fn(), dispatch: command => {
@@ -33,8 +34,30 @@ function harness(frame: CameraSnapshot | null, enabled = true) {
     } }
 }
 const photo = (): CameraSnapshot => ({ width: 1920, height: 1080, dataUrl: 'data:image/jpeg;base64,cGhvdG8=', faceCount: 1 })
-afterEach(() => { vi.useRealTimers(); decoder.empty = false; decoder.width = 1920; decoder.height = 1080; decoder.crops = []; decoder.cropEmpty = false })
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); decoder.empty = false; decoder.width = 1920; decoder.height = 1080; decoder.crops = []; decoder.cropEmpty = false })
 describe('image IPC authorization and portrait acceptance', () => {
+  it('routes an approved Magic Mirror photo to one API edit and exposes only the resulting RAM image URL', async () => {
+    vi.useFakeTimers()
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='
+    const fetchEdit = vi.fn(async (_url: string, _opts: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: png }] })))
+    vi.stubGlobal('fetch', fetchEdit)
+    const frame = { ...photo(), dataUrl: 'data:image/jpeg;base64,/9j/2Q==' }
+    const h = harness(frame, true, true)
+    await h.approve()
+    expect(h.capture).toHaveBeenCalledOnce()
+    expect(fetchEdit).toHaveBeenCalledOnce()
+    const [url, opts] = fetchEdit.mock.calls[0]!
+    expect(url).toBe('https://api.openai.com/v1/images/edits')
+    expect(JSON.parse(String(opts.body))).toMatchObject({ images: [{ image_url: frame.dataUrl }] })
+    expect(h.provider.edit).not.toHaveBeenCalled()
+    const ready = h.events.find(e => e.event === 'ready')
+    expect(ready?.imageUrl).toMatch(/^magic-mirror-media:\/\/image-skill\//)
+    const id = ready!.imageUrl.split('/').at(-1)!
+    expect(h.runtime.image(id)?.bytes).toEqual(Buffer.from(png, 'base64'))
+    h.runtime.close('image_mode_changed')
+    expect(h.runtime.image(id)).toBeUndefined()
+    expect(JSON.stringify([h.events, h.report.mock.calls])).not.toContain(frame.dataUrl)
+  })
   it('enforces the assignment in Main even for a forged image tool request', async () => {
     const h = harness(photo(), false)
     expect(await h.request({ action: 'generate', prompt: 'A wizard', source: 'photo', picture: 'portrait', language: 'en' }))

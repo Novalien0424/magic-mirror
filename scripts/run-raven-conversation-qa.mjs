@@ -76,6 +76,9 @@ if (studioPhoto) args.splice(args.indexOf('--studio-photo'), 1)
 const selected = args[0] === '--scenario' && args.length === 2 ? args[1] : ''
 if (nativeCameraJourney && (!['camera', 'image_skill', 'portrait_studio'].includes(selected) || keepTranscript)) throw Error('raven_qa_native_camera_journey_invalid')
 if (portraitFixtureBytes && (!['image_skill', 'portrait_studio'].includes(selected) || keepTranscript)) throw Error('raven_qa_portrait_fixture_journey_invalid')
+const liveVoice = ['live_voice', 'live_magic', 'live_astronaut'].includes(selected)
+if (liveVoice && (!launchAgent || physical || nativeCameraJourney || portraitFixtureBytes || personaVariant !== 'published'
+  || effort !== null || variant !== null || promptVariant !== 'trimmed')) throw Error('raven_qa_live_voice_requires_isolated_published_avatar')
 const conversationScenario = RAVEN_CONVERSATION_SCENARIOS.some(s => s.id === selected)
 if ((storyIndex >= 0 || keepTranscript && !conversationScenario || studioPhoto || nameOnly) && selected !== 'portrait_studio') throw Error('raven_qa_studio_story_requires_portrait_studio')
 // A real room microphone could hear non-synthetic speech; keep no conversation transcript then.
@@ -85,7 +88,7 @@ if ((cameraCaseIndex >= 0 || cameraCheckIndex >= 0) && selected !== 'camera_avai
 const mediaBgm = selected === 'media_bgm'
 const nativeCamera = ['camera_native', 'camera_delivery', 'camera_availability'].includes(selected)
 const reviewUi = ['review_ui', 'memory_calendar', 'camera_native', 'camera_delivery', 'camera_availability'].includes(selected)
-if (args.length !== 0 && (!selected || ![...RAVEN_CONVERSATION_SCENARIOS.map(s => s.id), 'review_ui', 'memory_calendar', 'media_bgm', 'media_stop', 'portrait_studio', 'image_skill', 'additional_capabilities', 'camera', 'camera_native', 'camera_delivery', 'camera_availability', 'judge_calibration', 'memory_intent_calibration', 'wake_diagnostic', 'wake_media', 'wake_media_routes', 'wake_media_mac', 'wake_soak', 'wake_soak_mac', 'wake_replay', 'wake_capture', 'wake_control', 'wake_aec', 'wake_aec_alignment', 'wake_aec_alignment_native', 'wake_browser', 'wake_levels', 'wake_levels_asr'].includes(selected))) throw Error('raven_qa_scenario_invalid')
+if (args.length !== 0 && (!selected || ![...RAVEN_CONVERSATION_SCENARIOS.map(s => s.id), 'review_ui', 'memory_calendar', 'live_voice', 'live_magic', 'live_astronaut', 'media_bgm', 'media_stop', 'portrait_studio', 'image_skill', 'additional_capabilities', 'camera', 'camera_native', 'camera_delivery', 'camera_availability', 'judge_calibration', 'memory_intent_calibration', 'wake_diagnostic', 'wake_media', 'wake_media_routes', 'wake_media_mac', 'wake_soak', 'wake_soak_mac', 'wake_replay', 'wake_capture', 'wake_control', 'wake_aec', 'wake_aec_alignment', 'wake_aec_alignment_native', 'wake_browser', 'wake_levels', 'wake_levels_asr'].includes(selected))) throw Error('raven_qa_scenario_invalid')
 // The caller must preserve operator edits and quit the ordinary app first.
 try { assertElectronStopped() } catch (error) {
   if (error.message === 'electron_already_running') throw Error('raven_qa_electron_already_running')
@@ -102,6 +105,12 @@ if (modelTrial) {
   if (variant !== null) config.aiModels.realtimeDialogue.modelId = modelTrial.variants[variant]
   if (effort !== null) config.reasoningEffort = effort
   config.configVersion += 100000
+}
+if (liveVoice) {
+  const live = JSON.parse(await readFile(join(repo, 'resources/config/live.v1.json'), 'utf8'))
+  if (live.version !== 'live.v1' || typeof live.model !== 'string' || typeof live.backendModel !== 'string'
+    || live.maxOutputTokens > 1536) throw Error('raven_qa_live_voice_config_invalid')
+  config.aiModels.realtimeDialogue.modelId = live.model
 }
 const avatar = config.avatarCatalog?.avatars.find(a => a.id === config.avatarCatalog.activeAvatarId)
 const model = config.avatarCatalog?.models.find(m => m.id === avatar?.modelId)
@@ -133,6 +142,11 @@ for (const file of model.files) {
 // Keep Raven's actual presentation, effects, voice, persona and model settings.
 // Only media/scene fixtures and external hardware adapters are substituted.
 config.avatarCatalog = { ...config.avatarCatalog, avatars: [avatar], models: [model], locks: [] }
+if (liveVoice) {
+  const mode = selected === 'live_voice' ? 'conversation' : 'magic'
+  avatar.experience = { ...defaultExperience(), ...avatar.experience, defaultMode: 'conversation' }
+  await writeFile(join(data, 'mirror-mode.json'), JSON.stringify({ version: 1, mode }))
+}
 if (selected === 'portrait_studio') {
   // The default story edits one stage prompt of the published studio, proving configurable
   // stage prompts reach the live avatar; any other story replaces the whole studio.
@@ -207,7 +221,7 @@ await writeFile(join(root, 'raven-provenance.json'), JSON.stringify({ publishedC
 const env = { ...process.env, MIRROR_PHASE4_QA: '1', MIRROR_RAVEN_CONVERSATION_QA: '1', MIRROR_PHASE4_QA_LIVE: '1',
   MIRROR_RAVEN_CONVERSATION_QA_SCENARIO: selected,
   MIRROR_PHASE4_QA_CONSOLE: '1', MIRROR_PHASE4_QA_OUTPUT_DIR: output, MIRROR_PHASE0_USER_DATA_ROOT: root,
-  MIRROR_USER_DATA_DIR: data, MIRROR_SMOKE_MS: ['wake_soak', 'wake_soak_mac'].includes(selected) ? '2400000' : selected === 'camera_availability' && cameraCheck === 'soak' ? '2100000' : '1800000', MIRROR_DEVELOPER_MODE: 'disabled' }
+  MIRROR_USER_DATA_DIR: data, MIRROR_SMOKE_MS: liveVoice ? '140000' : ['wake_soak', 'wake_soak_mac'].includes(selected) ? '2400000' : selected === 'camera_availability' && cameraCheck === 'soak' ? '2100000' : '1800000', MIRROR_DEVELOPER_MODE: 'disabled' }
 for (const key of Object.keys(env)) if (key.startsWith('MIRROR_') && !['MIRROR_PHASE4_QA', 'MIRROR_RAVEN_CONVERSATION_QA', 'MIRROR_RAVEN_CONVERSATION_QA_SCENARIO', 'MIRROR_PHASE4_QA_LIVE', 'MIRROR_PHASE4_QA_CONSOLE', 'MIRROR_PHASE4_QA_OUTPUT_DIR', 'MIRROR_PHASE0_USER_DATA_ROOT', 'MIRROR_USER_DATA_DIR', 'MIRROR_SMOKE_MS', 'MIRROR_DEVELOPER_MODE'].includes(key)) delete env[key]
 env.MIRROR_QA_PROMPT_VARIANT = promptVariant
 if (selected === 'camera_availability') Object.assign(env, { MIRROR_CAMERA_QA_CASE: cameraCase, MIRROR_CAMERA_QA_CHECK: cameraCheck })

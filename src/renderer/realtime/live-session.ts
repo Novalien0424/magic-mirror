@@ -1,0 +1,192 @@
+import { LIVE_CONFIG } from '../../shared/live-config'
+import { LIVE_PROMPTS, livePrompts } from '../../shared/live-prompts'
+import type { AvatarSessionSettings } from '../../shared/avatar-prompt'
+import type { MirrorBridge, RealtimeSessionIdentity } from '../../shared/bridge'
+import type { RealtimeToolSpec } from '../../shared/realtime-tools'
+import { createLiveDelegation } from './live-delegation'
+
+export type LiveExchange = NonNullable<MirrorBridge['openLiveSession']>
+export type LiveOutput = (stream: MediaStream, enabled: () => boolean, speaking: (active: boolean) => void) => () => void
+export interface LiveOptions {
+  identity: RealtimeSessionIdentity
+  avatar: AvatarSessionSettings
+  tools: readonly RealtimeToolSpec[]
+  voice: string
+  stream: MediaStream
+  open: LiveExchange
+  output: LiveOutput
+  speaking(active: boolean): void
+  listen(): boolean
+  audible(): boolean
+  invoke(name: string, args: string): Promise<unknown>
+  finalized?(): void
+  visitorTurn?(): number
+  report(reason: string): void
+  disconnected(): void
+  createPeer?: () => RTCPeerConnection
+}
+
+/** Owns only an audio sender cloned from the existing mic, never another device acquisition. */
+export function createLiveSession(options: LiveOptions) {
+  let peer: RTCPeerConnection | undefined, events: RTCDataChannel | undefined, sender: RTCRtpSender | undefined
+  let track: MediaStreamTrack | undefined, detach: (() => void) | undefined
+  let ready = false, closed = false, speaking = false, silenced = false
+  let gateTimer: ReturnType<typeof setInterval> | undefined
+  let rejectStart: (() => void) | undefined, resolveEnd: (() => void) | undefined
+  let closing: Promise<void> | undefined
+  const pendingContext = new Set<string>()
+  let nextContext = 0, drained: (() => void) | undefined
+  function send(event: Record<string, unknown>) {
+    if (!ready || closed || events?.readyState !== 'open') throw Error('live_channel_unavailable')
+    events.send(JSON.stringify(event))
+  }
+  const delegation = createLiveDelegation({ send, invoke: options.invoke, report: options.report, finalized: options.finalized, visitorTurn: options.visitorTurn })
+  let gatheringDone: (() => void) | undefined
+  function fail() {
+    if (closed) return
+    if (ready) options.disconnected()
+    else rejectStart?.()
+    void close()
+  }
+  function sync() {
+    if (track) track.enabled = !closed && ready && options.listen()
+  }
+  function context(content: string, type: 'session.thinking.append' | 'session.instructions.append' = 'session.thinking.append') {
+    if (!ready || closed) return
+    // A Unicode scalar can take up to four tokens. Keep each fragment below the 500-token limit.
+    const chars = Array.from(content)
+    try {
+      for (let i = 0; i < chars.length; i += 120) {
+        const event_id = 'mirror_context_' + (++nextContext)
+        send({ type, event_id, delegation_id: null, content: chars.slice(i, i + 120).join('') })
+        pendingContext.add(event_id)
+      }
+    } catch { options.report('live_context_failed') }
+  }
+  function interrupt() {
+    if (closed || silenced) return
+    silenced = true
+    context(LIVE_PROMPTS.interrupt, 'session.instructions.append')
+  }
+  async function connect() {
+    if (peer || closed) throw Error('live_session_unavailable')
+    const connection = peer = options.createPeer?.() ?? new RTCPeerConnection()
+    const original = options.stream.getAudioTracks()[0]
+    if (!original) throw Error('live_microphone_missing')
+    track = original.clone()
+    track.enabled = false
+    sender = connection.addTrack(track, new MediaStream([track]))
+    const channel = events = connection.createDataChannel('oai-events')
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const started = new Promise<void>((resolve, reject) => {
+      rejectStart = () => reject(Error('live_start_failed'))
+      timer = setTimeout(rejectStart, 15000)
+      channel.onmessage = ({ data }) => {
+        let event: Record<string, unknown>
+        try { event = JSON.parse(data) } catch { options.report('live_event_invalid'); return }
+        if (!event || typeof event !== 'object') { options.report('live_event_invalid'); return }
+        if (event.type === 'session.instructions.appended' || event.type === 'session.thinking.appended') {
+          if (typeof event.client_event_id === 'string') pendingContext.delete(event.client_event_id)
+          if (!pendingContext.size) drained?.()
+          return
+        }
+        if (event.type === 'session.closed') { if (closed) resolveEnd?.(); else fail(); return }
+        if (closed) return
+        if (event.type === 'session.started') {
+          const session = event.session as { model?: string } | undefined
+          if (session?.model !== LIVE_CONFIG.model) { fail(); return }
+          ready = true; sync(); resolve()
+        } else if (event.type === 'error') {
+          const error = event.error as {code?: string} | undefined
+          if (error?.code === 'responses_validation_failed') { options.report('live_backend_rejected'); fail() }
+          else options.report('live_event_rejected')
+        } else if (ready) delegation.handle(event)
+      }
+      channel.onclose = () => { if (!closed) fail() }
+      channel.onerror = fail
+      connection.onconnectionstatechange = () => { if (connection.connectionState === 'failed') fail() }
+      connection.ontrack = event => {
+        if (closed || event.track.kind !== 'audio') return
+        detach?.()
+        try {
+          detach = options.output(new MediaStream([event.track]), () => ready && !closed && !silenced && options.audible(), active => {
+            if (!closed && active !== speaking) { speaking = active; options.speaking(active) }
+          })
+        } catch { fail() }
+      }
+    })
+    try {
+      const negotiate = async () => {
+        const offer = await connection.createOffer()
+        if (closed || !offer.sdp) throw Error('live_offer_failed')
+        await connection.setLocalDescription(offer)
+        if (closed) return
+        // The HTTP exchange is the only SDP exchange, so include gathered ICE candidates.
+        if (connection.iceGatheringState !== 'complete') await new Promise<void>(resolve => {
+          const done = () => {
+            if (!closed && connection.iceGatheringState !== 'complete') return
+            connection.removeEventListener('icegatheringstatechange', done)
+            gatheringDone = undefined
+            resolve()
+          }
+          gatheringDone = done
+          connection.addEventListener('icegatheringstatechange', done)
+          done()
+        })
+        if (closed) return
+        const sdp = connection.localDescription?.sdp
+        if (!sdp) throw Error('live_offer_failed')
+        const result = await options.open({ identity: options.identity, sdp, voice: options.voice,
+          ...livePrompts(options.avatar, options.tools) })
+        if (closed) return
+        if (!result.ok) { options.report(result.reason); throw Error('live_exchange_failed') }
+        await connection.setRemoteDescription({ type: 'answer', sdp: result.sdp })
+      }
+      await Promise.all([started, negotiate()])
+      if (closed) throw Error('live_session_closed')
+      gateTimer = setInterval(sync, 20)
+      options.report('live_ready')
+    } catch (error) { void close(); throw error }
+    finally { clearTimeout(timer); rejectStart = undefined }
+  }
+  async function replaceTrack(value: MediaStreamTrack) {
+    if (!sender || closed) return
+    const next = value.clone()
+    next.enabled = false
+    try { await sender.replaceTrack(next) } catch (error) { next.stop(); throw error }
+    if (closed) { next.stop(); return }
+    track?.stop(); track = next; sync()
+  }
+  function close() {
+    if (closing) return closing
+    closed = true
+    clearInterval(gateTimer)
+    gatheringDone?.()
+    rejectStart?.()
+    delegation.close()
+    // Silence input immediately, but keep the timeline alive until session.closed.
+    if (track) track.enabled = false
+    detach?.()
+    closing = (async () => {
+      if (ready && events?.readyState === 'open') {
+        // Closing with a context update in flight causes context_injection_incomplete.
+        // The disabled track carries silence while the provider acknowledges the last cue.
+        const deadline = Date.now() + 5000
+        if (pendingContext.size) await new Promise<void>(resolve => {
+          const timeout = setTimeout(() => { options.report('live_context_failed'); resolve() }, 2000)
+          drained = () => { clearTimeout(timeout); resolve() }
+        })
+        await new Promise<void>(resolve => {
+          const timeout = setTimeout(() => { options.report('live_close_unconfirmed'); resolve() }, Math.max(0, deadline - Date.now()))
+          resolveEnd = () => { clearTimeout(timeout); resolve() }
+          try { events!.send(JSON.stringify({ type: 'session.close' })) } catch { options.report('live_close_unconfirmed'); resolveEnd() }
+        })
+      }
+      track?.stop(); events?.close(); peer?.close()
+    })()
+    return closing
+  }
+  return { connect, replaceTrack, close, sync, context, interrupt, get speaking() { return speaking },
+    visitorStarted() { silenced = false; sync() },
+    reset() { delegation.reset(); interrupt(); sync() } }
+}

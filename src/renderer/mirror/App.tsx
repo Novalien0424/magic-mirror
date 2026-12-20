@@ -69,6 +69,7 @@ type MirrorRealtimeRuntimeBridge = Pick<
   MirrorBridge,
   | 'getPresentation'
   | 'requestRealtimeClientSecret'
+  | 'openLiveSession'
   | 'reportRealtimeRuntimeOutcome'
   | 'reportRealtimeMetadata'
   | 'reportRealtimeFailure'
@@ -465,6 +466,7 @@ function createMirrorRealtimeRuntimeOwner(
   }
 
   owner = createBrowserRealtimeRuntimeOwner({
+    openLiveSession: bridge.openLiveSession,
     audioDevices: getAudioDeviceRouter(),
     eventSink: ignoreDuplicateRuntimeOutcome,
     sessionEventSink: (event) => reportMirrorRealtimeMetadata(bridge, 'session', event),

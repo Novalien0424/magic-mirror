@@ -1,3 +1,4 @@
+import { LIVE_CONFIG } from '../../src/shared/live-config'
 import { describe, expect, it, vi } from 'vitest'
 
 import type {
@@ -31,6 +32,18 @@ function mutableSnapshot(
 }
 
 describe('P1-U7C1 atomic Realtime session-start bundle issuer', () => {
+  it('retains the Live visit model and mints the configured cue credential', async () => {
+    const issue = vi.fn(async () => ({ value: SHORT_CLIENT_SECRET }))
+    const issuer = createRealtimeSessionStartBundleIssuer({
+      getPublishedSessionModelSnapshot: () => mutableSnapshot(7, LIVE_CONFIG.model),
+      getRealtimeSessionIdentity: () => ({ realtimeSessionId: 'session', sessionGeneration: 1 }),
+      broker: { issue },
+    })
+    const bundle = await issuer.issue()
+    expect(bundle.snapshot.realtimeDialogue).toBe(LIVE_CONFIG.model)
+    expect(issue).toHaveBeenCalledWith({ modelId: LIVE_CONFIG.cueModel })
+  })
+
   it('captures character instructions before credential issuance can overlap a publish', async () => {
     const avatar = { name: 'First', personality: 'Patient', speakingStyle: 'Calm', wakeGreeting: 'Hello', sleepFarewell: 'Bye' }
     let release!: (value: ClientSecretIssueResult) => void

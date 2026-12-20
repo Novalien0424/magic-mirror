@@ -9,7 +9,9 @@ describe('Studio concept provider', () => {
     const provider = createStudioConceptProvider({ credentials, fetchImpl })
     expect(await provider.select({ operation: 'initial', answers: [{ question: 'A moment?', answer: 'visitor-private-answer' }] })).toMatchObject({ ok: true, concept: SAMPLE_STUDIO_CONCEPT })
     const request = JSON.parse(fetchImpl.mock.calls[0]![1]!.body as string)
-    expect(request).toMatchObject({ model: STUDIO_CONCEPT_CONFIG.modelId, store: false, instructions: STUDIO_CONCEPT_CONFIG.instructions })
+    expect(STUDIO_CONCEPT_CONFIG.modelId).toBe('gpt-6-astra')
+    expect(request).toMatchObject({ model: STUDIO_CONCEPT_CONFIG.modelId, store: false, instructions: STUDIO_CONCEPT_CONFIG.instructions,
+      reasoning: { effort: 'medium' }, text: { format: { type: 'json_schema', strict: true } } })
     expect(JSON.parse(request.input)).toEqual({ operation: 'initial', operatorCreativeDirection: STUDIO_DEFAULT_CONCEPT_DIRECTION, answers: [{ question: 'A moment?', answer: 'visitor-private-answer' }] })
     expect(request).not.toHaveProperty('tools')
   })

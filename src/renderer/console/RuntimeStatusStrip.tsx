@@ -41,7 +41,7 @@ export function RuntimeStatusStrip({ store, lifecycle, phrase, operatorLoop, mir
         : needsWake ? listening ? <> · Listening for <span lang="zh-Hant">「{phrase || 'the wake phrase'}」</span></>
           : starting ? ' · Starting the wake listener…'
           : ` · Wake listener ${wake?.state ?? 'unavailable'}. Check the microphone connection and device selection.`
-          : ''}{mirrorMode === 'studio' && <span className="runtime-status__mode">Interactive Studio mode</span>}</div>
+          : ''}{mirrorMode === 'magic' && <span className="runtime-status__mode">Magic Mirror mode</span>}{mirrorMode === 'studio' && <span className="runtime-status__mode">Interactive Studio mode</span>}</div>
     {needsWake && wake?.recovery && wake.recovery.state !== 'recovered' && <WakeRecoveryStatus recovery={wake.recovery} />}
     {detail && <small className="console__sr-only">{`✓ ${detail}`}</small>}
   </section>

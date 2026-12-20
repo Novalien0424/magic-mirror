@@ -5,14 +5,13 @@ const writeFileAtomic = require('write-file-atomic') as { sync(path: string, val
 export type MirrorModeSource = 'console' | 'operator'
 
 /**
- * The Mirror's explicit experience switch: normal conversation or Interactive
- * Studio. Main owns it and persists it; avatars only supply studio content.
+ * The Mirror's explicit experience switch: Conversation, Interactive Studio or Magic Mirror. Main owns it and persists it; avatars only supply studio content.
  */
 export function createMirrorMode(input: { path: string; report(reason: string): void }) {
   let mode: MirrorMode = 'conversation'
   try {
     const saved = JSON.parse(readFileSync(input.path, 'utf8'))
-    if (saved.version !== 1 || (saved.mode !== 'conversation' && saved.mode !== 'studio')) throw Error()
+    if (saved.version !== 1 || (saved.mode !== 'conversation' && saved.mode !== 'studio' && saved.mode !== 'magic')) throw Error()
     mode = saved.mode
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') input.report('mirror_mode_unreadable') }
   const listeners = new Set<(mode: MirrorMode, previous: MirrorMode, source: MirrorModeSource) => void>()

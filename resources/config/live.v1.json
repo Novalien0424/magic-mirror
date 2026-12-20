@@ -1,0 +1,9 @@
+{
+  "version": "live.v1",
+  "model": "gpt-live-1.2",
+  "backendModel": "gpt-6-astra",
+  "cueModel": "gpt-realtime-2.1-mini",
+  "speechEagerness": "medium",
+  "maxOutputTokens": 1536,
+  "reasoningEffort": "low"
+}

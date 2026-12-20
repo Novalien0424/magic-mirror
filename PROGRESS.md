@@ -1,6 +1,57 @@
-# Magic Mirror — current handoff, 2026-12-13
+# Magic Mirror — current handoff, 2026-12-20
 
 ## Current delivery
+
+**12-20 GPT-Live dialogue.** Packaged v10 and installed v27 use
+`gpt-live-1.2` for conversation and turn timing in Mirror Chat and Magic Mirror.
+[Live settings](resources/config/live.v1.json) select `gpt-6-astra` for
+delegated reasoning and skill selection. Main retains authorization.
+Realtime Mini handles scripted cues, guided Studio and the separate transcription
+connection with `gpt-live-transcribe`. One mic capture feeds the two transports.
+Raven's published design, voice, effects and the separate unpublished draft
+are preserved. Previous holds v26. Backup under user data at
+`config/backups/before-live-voice-2026-12-20-SIRu8P/`.
+
+Node and web typechecks, stamped build and 652 tests across 34 suites passed.
+Isolated paid checks used the published avatar, virtual speech and muted output.
+[Chat](.artifacts/phase4-qa/2026-12-20T12-58-25-995Z/evidence.json)
+verified Mandarin character markers, audio and mouth movement, one English
+switch and shutdown. [Magic Mirror](.artifacts/phase4-qa/2026-12-20T13-00-29-488Z/evidence.json)
+verified a single fairest portrait request, permission and cancellation without capture.
+[Astronaut](.artifacts/phase4-qa/2026-12-20T13-06-12-602Z/evidence.json)
+verified consent, one synthetic face, a real image edit, display at 1024 × 1536 and sleep.
+Earlier failures retained in the same evidence directory include
+[muted output measurement](.artifacts/phase4-qa/2026-12-20T12-53-35-981Z/evidence.json),
+[disconnect before backend completion](.artifacts/phase4-qa/2026-12-20T12-55-38-488Z/evidence.json)
+and [pending context on reveal](.artifacts/phase4-qa/2026-12-20T13-03-51-289Z/evidence.json).
+The probe now samples before mute and waits for the backend. Shutdown mutes
+immediately and waits briefly for outstanding context acknowledgments.
+Electron stopped, display asleep and output levels restored. Room acoustics,
+physical wake and real-person likeness remain unverified.
+
+**12-20 Memory and Studio models.** Packaged v9 and installed v26 introduced `gpt-6-astra` for memory extraction and intent. Studio concepts already
+use that ID. No automatic upgrade to 6.3 is documented. Verified active and
+draft independently, preserving unpublished changes and v25 as Previous.
+Backup in `config/backups/before-memory-astra-2026-12-20-agNjnI/` under user data.
+180 focused tests and stamped build passed. Live synthetic provider checks
+passed for [calendar extraction](.artifacts/phase4-qa/2026-12-20T11-29-46-551Z/evidence.json)
+(4/4) and [memory intent](.artifacts/phase4-qa/2026-12-20T11-30-20-965Z/evidence.json)
+(6/6).
+
+**12-18 Original Magic Mirror.** Added a third Console and operator mode with
+per-photo consent, an OpenAI API portrait edit and role transformations.
+[Deck layout and use](deploy/macos/stream-deck.md) puts Console and Desktop
+under Controls. Built and verified the app, installed the signed Original Magic
+Mirror launcher, and verified the separate four-profile package in
+`~/Applications/Magic Mirror Controls/Magic Mirror - Original Mode.streamDeckProfile`.
+The approved [Neo layout](deploy/macos/stream-deck.md) was imported and selected.
+Mirror Chat keeps the original Start action. Verified both rows in the editor,
+the preferred profile, all three navigation targets and their return links.
+56 Deck tests passed. The previous profiles remain available for rollback.
+The app was left stopped. Node/web typechecks and
+702 focused tests passed across 20 suites, including simulated capture → API edit
+→ display URL → cleanup. The initial Deck parity failure cleared with Main’s
+action registration. Physical key presses, wake, camera and live likeness remain unverified. The synthetic paid edit is covered above.
 
 **12-13 16:25 A1 normal level 60%; one Edifier was off the network for 42 h (Claude).** Owner:
 "default volume A1 tune down to 60 it is too loud" and "ensure both edifier is now all ON, it

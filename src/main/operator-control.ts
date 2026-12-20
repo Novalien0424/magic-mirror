@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node
 import { join } from 'node:path'
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-export const OPERATOR_ACTIONS = ['normal', 'play_loop', 'show_console', 'show_console_main', 'studio', 'desktop', 'music_loop', 'dance_floor',
+export const OPERATOR_ACTIONS = ['normal', 'play_loop', 'show_console', 'show_console_main', 'studio', 'magic', 'desktop', 'music_loop', 'dance_floor',
   'music_folder_1', 'music_folder_2', 'music_folder_3', 'music_next', 'music_previous'] as const
 export type OperatorAction = typeof OPERATOR_ACTIONS[number]
 export function parseOperatorRequest(value: unknown, now = Date.now()): { id: string; action: OperatorAction; expiresAt: number } | null {

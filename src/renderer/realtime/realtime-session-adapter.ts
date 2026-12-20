@@ -1,3 +1,7 @@
+import { RunContext } from '@openai/agents'
+import { LIVE_CONFIG } from '../../shared/live-config'
+import { LIVE_PROMPTS } from '../../shared/live-prompts'
+import { createLiveSession, type LiveExchange, type LiveOutput } from './live-session'
 import { REALTIME_PROMPTS, buildAuditionPrompt, buildSpeechResponse, sameSpokenQuestion } from '../../shared/realtime-prompts'
 import { danceWelcomeLine } from '../../shared/dance-prompt'
 import { memoryNeedsReset } from '../../shared/memory'
@@ -10,6 +14,7 @@ import { avatarRealtimeTools, buildAvatarPrompt, buildStudioCommentPrompt, build
 import { PORTRAIT_STUDIO, renderStudioText, studioFarewellSpeech, studioFirstStepInstructions, studioPrompt, studioReplyLanguage } from '../../shared/portrait-studio-config'
 import type { StudioEventIdentity, StudioReply, StudioRequest, StudioSessionEvent, StudioStep } from '../../shared/portrait-studio'
 import { playSpeechScript } from './speech-script'
+import { MAGIC_MIRROR } from '../../shared/magic-mirror'
 import { IMAGE_SKILL, type ImageSkillEvent, type ImageSkillReply, type ImageSkillRequest } from '../../shared/image-skill'
 import { MemoryDialogue } from './memory-dialogue'
 import { isSpellAttempt, matchPlayRequest, matchSearchPhrase, spokenCommandKey } from '../../shared/spoken-command'
@@ -83,12 +88,15 @@ const NETWORK_CODES = new Set([
 ])
 
 export interface RealtimeSessionDependencies {
+  readonly createLive?: typeof createLiveSession
   readonly RealtimeAgent?: typeof RealtimeAgent
   readonly RealtimeSession?: typeof RealtimeSession
   readonly createTransport?: RealtimeTransportFactory
 }
 
 export interface CreateRealtimeSessionInput {
+  readonly openLiveSession?: LiveExchange
+  readonly attachLive?: LiveOutput
   readonly onMemory?: import('../../shared/bridge').MirrorBridge['memory']
   readonly onMemoryInput?: import('../../shared/bridge').MirrorBridge['memoryInput']
   readonly onMemoryReset?: import('../../shared/bridge').MirrorBridge['resetMemorySession']
@@ -475,6 +483,10 @@ export function createRealtimeSession(
   }
 
   const dependencies = input.dependencies
+  const usesLive = !input.preview && input.snapshot.realtimeDialogue === LIVE_CONFIG.model
+  let live: ReturnType<typeof createLiveSession> | undefined
+  let liveTools: ReturnType<typeof bindRealtimeTools> = []
+  let liveSpokeFor = ''
   let session: SessionLike
   let transport: ReturnType<RealtimeTransportFactory>
   let microphoneRecovery: ReturnType<typeof watchMicrophone> | undefined
@@ -530,11 +542,13 @@ export function createRealtimeSession(
   let pendingQuestion: import('../../shared/memory').MemoryReply['confirmation']
   let questionToolEnded = false
   const promptAvatar: AvatarSessionSettings = input.avatar ?? { ...REALTIME_PROMPTS.defaults, speakingStyle: '', wakeGreeting: input.wakeGreeting ?? '', sleepFarewell: input.sleepFarewell ?? DEFAULT_PRESENTATION.sleepFarewell! }
+  const magic = !input.preview && promptAvatar.experience?.defaultMode === 'magic' && promptAvatar.skills?.imageGeneration !== false
   const baseInstructions = input.preview ? buildAuditionPrompt(input.avatar?.speakingStyle ?? '') : buildAvatarPrompt(promptAvatar)
   const wireTurnDetection = { type: turnDetection.type, interrupt_response: true,
     ...(turnDetection.eagerness ? { eagerness: turnDetection.eagerness } : {}),
     ...(turnDetection.threshold !== undefined ? { threshold: turnDetection.threshold, prefix_padding_ms: turnDetection.prefixPaddingMs, silence_duration_ms: turnDetection.silenceDurationMs } : {}) }
-  const memoryDialogue = new MemoryDialogue({ baseInstructions, speakingStyle: input.avatar?.speakingStyle ?? '', turnDetection: wireTurnDetection,
+  const memoryDialogue = new MemoryDialogue({ baseInstructions,
+    manualResponses: usesLive, onInstalled: state => live?.context(state), speakingStyle: input.avatar?.speakingStyle ?? '', turnDetection: wireTurnDetection,
     send: event => transport.sendEvent(event),
     input: (phase, token, text) => {
       const operation = memoryInputQueue.then(() => {
@@ -553,7 +567,7 @@ export function createRealtimeSession(
     if (closed || memoryTransportClosed) return
     clearCommandCandidate()
     memoryTransportClosed = true; memoryDialogue.close(); pendingQuestion = undefined
-    try { await session.close(); await input.onMemoryReset?.({ realtimeSessionId: input.sessionId, sessionGeneration }) }
+    try { await Promise.all([live?.close(), session.close()]); await input.onMemoryReset?.({ realtimeSessionId: input.sessionId, sessionGeneration }) }
     catch { reportFailure('active_disconnect', 'realtime_disconnect', 'failed', 'cause=transport_error') }
   }
   function askPendingQuestion(): void {
@@ -730,7 +744,7 @@ export function createRealtimeSession(
         imageLastRequestInputs = visitorInputs
       }
       if (memoryLatestItem) memoryInput('control', memoryLatestItem)
-      if ('language' in request) {
+      if ('language' in request && !magic) {
         request = { ...request, language: replyLanguage === 'english' ? 'en' : 'zh' }
       }
       cameraViewingPending = request.action === 'camera_permission'
@@ -1001,14 +1015,15 @@ export function createRealtimeSession(
     const agent = new agentConstructor({
       name: 'magic-mirror-realtime',
       instructions: baseInstructions,
-      tools,
+      tools: usesLive ? [] : tools,
     })
+    liveTools = tools
     conversationAgent = agent
     studioAgent = studioSpecs.length ? new agentConstructor({ name: 'magic-mirror-portrait-studio', instructions: studioInstructions,
       tools: bindRealtimeTools(studioSpecs, toolHandlers, onToolFailure, onToolInvocation) }) : undefined
     const sessionOptions = {
       transport,
-      model: input.snapshot.realtimeDialogue,
+      model: usesLive ? LIVE_CONFIG.cueModel : input.snapshot.realtimeDialogue,
       historyStoreAudio: false,
       tracingDisabled: true,
       config: {
@@ -1025,7 +1040,7 @@ export function createRealtimeSession(
                 input.avatar?.sleepPhrase ?? LEGACY_SLEEP_PHRASE, cloudSearchPhrase, ...(input.avatar?.spellPhrases ?? [])])],
               ...(REALTIME_PROMPTS.transcription.delayModels.includes(input.snapshot.inputTranscription) ? { delay: REALTIME_PROMPTS.transcription.delay } : {}),
             },
-            turnDetection,
+            turnDetection: usesLive ? { ...turnDetection, createResponse: false } : turnDetection,
           },
           output: { voice: input.snapshot.voice, speed: input.snapshot.voiceSpeed ?? 1 },
         },
@@ -1051,7 +1066,8 @@ export function createRealtimeSession(
   let closePromise: Promise<void> | null = null
   // Only a woken session (it carries the wake greeting) waits for Main's studio start; a rollover never does.
   const studioDefaultMode = studioSpecs.length > 0 && input.avatar?.experience?.defaultMode === 'portrait_studio' && input.wakeGreeting !== undefined
-  let greetingState: 'pending' | 'sent' | 'cancelled' | 'none' = input.wakeGreeting?.trim() || studioDefaultMode ? 'pending' : 'none'
+  const wakeGreeting = magic && input.wakeGreeting !== undefined ? MAGIC_MIRROR.greeting : input.wakeGreeting
+  let greetingState: 'pending' | 'sent' | 'cancelled' | 'none' = wakeGreeting?.trim() || studioDefaultMode ? 'pending' : 'none'
   if (studioDefaultMode) studioDefaultStart = new Promise<boolean>(resolve => { studioDefaultSettle = resolve })
   const greetingAbort = new AbortController()
   const cancelPendingGreeting = (reason: RealtimeMetadataReason) => {
@@ -1068,7 +1084,7 @@ export function createRealtimeSession(
       try { speakVerbatim(text, greetingAbort.signal, onFinished) }
       catch { emitMetadata(input, 'realtime_observer_event', 'degraded', 'wake_greeting_failed', sessionGeneration, createdAt) }
     }
-    if (!studioDefaultStart) { speak(input.wakeGreeting ?? ''); return }
+    if (!studioDefaultStart) { speak(wakeGreeting ?? ''); return }
     // Studio-default sessions greet with the studio start script once Main started the studio.
     void studioDefaultStart.then(started => {
       if (closed) return
@@ -1158,7 +1174,8 @@ export function createRealtimeSession(
     if (candidate.cancelled.size || activeMemoryResponses.size || memoryAudioResponses.size || memoryDialogue.active || cues.size) return
     clearCommandCandidate()
     try {
-      transport.sendEvent({ type: 'response.create' })
+      if (live) live.visitorStarted()
+      else transport.sendEvent({ type: 'response.create' })
       emitMetadata(input, 'realtime_observer_event', 'info', 'command_reply_resumed', sessionGeneration, createdAt)
     } catch { emitMetadata(input, 'realtime_observer_event', 'degraded', 'command_reply_resume_failed', sessionGeneration, createdAt) }
   }
@@ -1256,6 +1273,7 @@ export function createRealtimeSession(
   const closeLegacySession = (): void => {
     if (closed) return
     closed = true
+    void live?.close()
     clearTimeout(sleepWatchdog)
     setStudioCapturePaused(false)
     clearCommandCandidate()
@@ -1501,16 +1519,7 @@ export function createRealtimeSession(
       const output = readProperty(response, 'output')
       if (type === 'response.done' && onlineAutoPlay && onlineAutoPlay.generation === memoryTurnGeneration
         && !(Array.isArray(output) && output.some(item => readProperty(item, 'type') === 'function_call'))) {
-        const pending = onlineAutoPlay
-        onlineAutoPlay = undefined
-        setTimeout(() => {
-          if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || pending.generation !== memoryTurnGeneration || !input.onMediaRequest) {
-            emitMetadata(input, 'realtime_observer_event', 'info', 'media_online_autoplay_skipped', sessionGeneration, createdAt)
-            return
-          }
-          emitMetadata(input, 'realtime_observer_event', 'info', 'mode' in pending.request && pending.request.mode === 'loop' ? 'media_online_autoplay_loop' : 'media_online_autoplay', sessionGeneration, createdAt)
-          void requestMedia(pending.request).catch(() => emitMetadata(input, 'realtime_observer_event', 'degraded', 'tool_execution_failed', sessionGeneration, createdAt))
-        }, 400)
+        finishOnlineRequest()
       }
     }
     if (type === 'output_audio_buffer.stopped' || type === 'output_audio_buffer.cleared') {
@@ -1568,7 +1577,7 @@ export function createRealtimeSession(
         && (clearedId === farewellResponseId || farewellParts.has(clearedId))) finishSleep('sleep_farewell_interrupted', false)
     }
     if (type === 'ready' || (type === 'connection_change' && rawEventStatus(event) === 'connected')) {
-      emitReady('cause=connect_succeeded')
+      if (!usesLive) emitReady('cause=connect_succeeded')
       return
     }
     if (type === 'error') {
@@ -1676,7 +1685,9 @@ export function createRealtimeSession(
       cancelPendingGreeting('wake_greeting_cancelled_visitor_speech')
       if (studioActive) rememberStudioTurn(memoryLatestItem)
       visitorSpeaking = true
-      notifyAudioActivity('speech_started')
+      live?.visitorStarted()
+      // The Live model handles overlap. A listening acknowledgment must not cut the voice graph.
+      if (!live?.speaking) notifyAudioActivity('speech_started')
       return
     }
     if (type === 'input_audio_buffer.speech_stopped') {
@@ -1695,7 +1706,7 @@ export function createRealtimeSession(
         })
       }
       if (idleTasks.length) scheduleIdleRetry(1500)
-      notifyAudioActivity('speech_stopped')
+      if (!live?.speaking) notifyAudioActivity('speech_stopped')
       return
     }
     if (type === 'input_audio_buffer.committed') {
@@ -1734,6 +1745,7 @@ export function createRealtimeSession(
           if (suppressedResponses.size > 128) suppressedResponses.delete(suppressedResponses.values().next().value!)
         }
         commandTurnOwned = true
+        live?.reset()
         notifyAudioActivity('interrupted')
         // Do not send a premature response.cancel when generation has not begun.
         if (commandCandidate.resumeNeeded) {
@@ -1800,6 +1812,7 @@ export function createRealtimeSession(
           emitMetadata(input, 'realtime_observer_event', 'info', 'command_prefix_revised', sessionGeneration, createdAt)
           commandCandidateTimer = setTimeout(() => {
             if (commandCandidate !== revisedCandidate) return
+        live?.visitorStarted()
             clearCommandCandidate()
             emitMetadata(input, 'realtime_observer_event', 'degraded', 'command_reply_resume_failed', sessionGeneration, createdAt)
           }, 5000)
@@ -1807,6 +1820,7 @@ export function createRealtimeSession(
       } else if (partialCommandItem === itemId) { partialCommandItem = ''; partialCommandText = '' }
       if (isSpellAttempt(transcript) && (!memoryLatestItem || memoryLatestItem === itemId)) {
         commandTurnOwned = true
+        live?.reset()
         notifyAudioActivity('interrupted')
         void Promise.resolve(session.interrupt()).catch(() => emitMetadata(input, 'realtime_observer_event', 'degraded', 'tool_execution_failed', sessionGeneration, createdAt))
       }
@@ -1863,7 +1877,7 @@ export function createRealtimeSession(
         if (classified) await classified
         if (closed) return
         const current = !memoryLatestItem || memoryLatestItem === itemId
-        if (commandTurnOwned && current) await input.onMemoryInput?.('control', itemId, '', { realtimeSessionId: input.sessionId, sessionGeneration })
+        if (magic || commandTurnOwned && current) await input.onMemoryInput?.('control', itemId, '', { realtimeSessionId: input.sessionId, sessionGeneration })
         const result = await input.onMemoryInput?.('complete', itemId, transcript, { realtimeSessionId: input.sessionId, sessionGeneration })
         if (!closed && result && !commandTurnOwned) void memoryDialogue.answer(itemId, result)
         memoryInputRevision++
@@ -1872,6 +1886,7 @@ export function createRealtimeSession(
       }).catch(() => emitMetadata(input, 'realtime_observer_event', 'degraded', 'tool_execution_failed', sessionGeneration, createdAt))
       if (revisedCandidate) void memoryInputQueue.then(() => {
         if (commandCandidate !== revisedCandidate) return
+        live?.visitorStarted()
         revisedCandidate.awaitingMemory = false
         resumeRevisedCommand()
       })
@@ -1940,7 +1955,8 @@ export function createRealtimeSession(
     .on?.('connection_change', status => {
       if (status === 'disconnected' && readyEmitted && !memoryTransportClosed) handleTransportEvent({ type: 'connection_change', status })
     })
-  session.on('agent_tool_end', (_context, _agent, completedTool) => {
+  session.on('agent_tool_end', (_context, _agent, completedTool) => toolEnded(completedTool))
+  function toolEnded(completedTool: unknown) {
     if (!closed && pendingQuestion && readProperty(completedTool, 'name') === 'memory') { questionToolEnded = true; askPendingQuestion() }
     if (!closed && memoryResetPending && readProperty(completedTool, 'name') === 'memory') {
       memoryResetPending = false
@@ -1965,7 +1981,7 @@ export function createRealtimeSession(
     } catch {
       resetSleep('sleep_request_failed', 'failed')
     }
-  })
+  }
   // Interruption and completion stay on official RealtimeSession event surfaces.
   // WebRTC (the only transport used) never emits audio_interrupted or audio_stopped; barge-in
   // arrives as output_audio_buffer.cleared and is handled with the transport events above.
@@ -2012,6 +2028,87 @@ export function createRealtimeSession(
     createdAt,
   )
 
+  function finishOnlineRequest() {
+    if (!onlineAutoPlay || onlineAutoPlay.generation !== memoryTurnGeneration) return
+    const pending = onlineAutoPlay
+    onlineAutoPlay = undefined
+    setTimeout(() => {
+      if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || pending.generation !== memoryTurnGeneration || !input.onMediaRequest) {
+        emitMetadata(input, 'realtime_observer_event', 'info', 'media_online_autoplay_skipped', sessionGeneration, createdAt)
+        return
+      }
+      emitMetadata(input, 'realtime_observer_event', 'info', 'mode' in pending.request && pending.request.mode === 'loop' ? 'media_online_autoplay_loop' : 'media_online_autoplay', sessionGeneration, createdAt)
+      void requestMedia(pending.request).catch(() => emitMetadata(input, 'realtime_observer_event', 'degraded', 'tool_execution_failed', sessionGeneration, createdAt))
+    }, 400)
+  }
+  function liveReport(reason: string) {
+    const safe = REALTIME_METADATA_REASONS.find(value => value === reason)
+      ?? (reason.startsWith('live_delegation_') ? 'live_delegation_failed' : 'live_exchange_failed')
+    emitMetadata(input, 'realtime_observer_event', ['live_ready', 'live_output_started', 'live_output_stopped'].includes(safe)
+      ? 'success' : 'degraded', safe, sessionGeneration, createdAt)
+  }
+  function liveListening() {
+    return !closed && !memoryTransportClosed && !memoryResetPending && !pendingQuestion && !memoryDialogue.active
+      && !studioActive && !studioCapturePaused && !imageConsent && !mediaPlaybackActive && !returnToDormantPending && !farewellRequested
+  }
+  async function invokeLive(name: string, args: string) {
+    const item = memoryLatestItem, generation = memoryTurnGeneration
+    const tool = liveTools.find(t => t.name === name)
+    if (!tool) { liveReport('live_tool_unavailable'); return { status: 'rejected', code: 'tool_unavailable' } }
+    // Live can delegate before the independent final transcript. Keep effects
+    // behind command classification and the same visitor/session ownership checks.
+    if (item && !finalCommandInputs.has(item)) await new Promise<void>(resolve => {
+      const done = () => { clearTimeout(timer); memoryInputWaiters.delete(done); resolve() }
+      const timer = setTimeout(done, 4500)
+      memoryInputWaiters.add(done)
+    })
+    await memoryInputQueue
+    if (!item || !finalCommandInputs.has(item) || !liveListening() || commandTurnOwned || generation !== memoryTurnGeneration) {
+      liveReport('live_tool_stale')
+      return { status: 'ignored', code: 'tool_unavailable' }
+    }
+    if (sleepToolNames.has(name) || mediaToolNames.has(name) || studioToolNames.has(name) || imageHandlers.has(name)) memoryInput('control', item)
+    const result = await tool.invoke(new RunContext(), args)
+    toolEnded(tool)
+    // The delegation itself carries the language choice. Appending a separate
+    // instruction can race the follow-up and the end of a short visit.
+    if (name === 'set_reply_language' && readProperty(result, 'status') === 'accepted') {
+      return { ...(result as object), language: replyLanguage }
+    }
+    return result
+  }
+  function makeLive() {
+    if (!input.openLiveSession || !input.attachLive) throw Error('live_transport_unavailable')
+    return (dependencies?.createLive ?? createLiveSession)({
+      identity: studioIdentity(), avatar: promptAvatar, tools: toolSpecs, voice: input.snapshot.voice,
+      stream: input.mediaStream, open: input.openLiveSession, output: input.attachLive,
+      listen: liveListening, audible: () => liveListening() && !commandTurnOwned && !cues.size && !speechScripts.size
+        && !activeMemoryResponses.size && !memoryAudioResponses.size && greetingState !== 'pending',
+      invoke: invokeLive, report: liveReport, finalized: finishOnlineRequest, visitorTurn: () => memoryTurnGeneration,
+      disconnected: () => { if (!closed && !memoryTransportClosed) reportFailure(readyEmitted ? 'active_disconnect' : 'connect',
+        'realtime_disconnect', 'failed', 'cause=transport_disconnected') },
+      speaking(active) {
+        if (closed) return
+        if (active) {
+          liveSpokeFor = memoryLatestItem
+          liveReport('live_output_started')
+          notifyAudioActivity('output_started')
+        } else {
+          liveReport('live_output_stopped')
+          if (liveSpokeFor && liveSpokeFor === memoryLatestItem && !commandTurnOwned && !visitorSpeaking) {
+            memoryInput('settled', liveSpokeFor)
+            mediaSearch.endReply(memoryTurnGeneration)
+          }
+          liveSpokeFor = ''
+          if (!memoryAudioResponses.size && !cues.size) {
+            notifyOutputAudioBufferStopped()
+            notifyAudioActivity('output_stopped')
+          }
+          queueMicrotask(runIdleTasks)
+        }
+      },
+    })
+  }
   async function connectOnce(): Promise<void> {
     if (closed) throw new RealtimeSessionAdapterError('session_closed')
     latestConnectFailureToken = undefined
@@ -2040,7 +2137,8 @@ export function createRealtimeSession(
       // No post-wake audio may generate an ordinary reply before Main supplies
       // the Studio opening/name sequence. Keep ownership of the existing track.
       if (studioDefaultMode) setStudioCapturePaused(true, false)
-      await session.connect({ apiKey: clientSecret })
+      if (usesLive) live = makeLive()
+      await Promise.all([session.connect({ apiKey: clientSecret }), live?.connect()])
       if (closed) {
         // Stop may run while the SDK is still establishing its transport.
         // Close again after that late completion so no connection survives it.
@@ -2066,6 +2164,7 @@ export function createRealtimeSession(
             if (!sender) throw new Error('audio_sender_unavailable')
             if (studioCapturePaused) { studioMutedTracks.set(track, track.enabled); track.enabled = false }
             await sender.replaceTrack(track)
+            await live?.replaceTrack(track)
           },
           onStatus: reason => emitMetadata(input, 'realtime_observer_event',
             reason === 'microphone_recovery_ready' ? 'success' : 'degraded', reason, sessionGeneration, createdAt),
@@ -2078,6 +2177,7 @@ export function createRealtimeSession(
       if (!closed && studioDefaultSettle) studioDefaultTimer = setTimeout(() => settleStudioDefault(false), 10000)
       if (!closed) scheduleGreeting()
     } catch (error: unknown) {
+      void live?.close()
       latestConnectFailureToken ??= classifyConnectFailure(error)
       if (!closed && !failureReported) {
         reportFailure(
@@ -2099,6 +2199,7 @@ export function createRealtimeSession(
 
   async function interrupt(): Promise<void> {
     if (closed) return
+    live?.interrupt()
     cancelPendingGreeting('wake_greeting_cancelled_interrupt')
     // WebRTC interrupt sends a server clear but does not emit audio_interrupted.
     // Mute and flush our audible graph before waiting for that network request.
@@ -2115,6 +2216,7 @@ export function createRealtimeSession(
     if (closePromise !== null) return closePromise
     cancelPendingGreeting('wake_greeting_cancelled_close')
     closed = true
+    const liveClosed = live?.close()
     mediaSearch.reset(); lastLocalSearch = undefined; localSearchClue = undefined
     setStudioCapturePaused(false)
     studioStepAbort.abort()
@@ -2138,6 +2240,7 @@ export function createRealtimeSession(
     let closeFailed = false
     try {
       if (!memoryTransportClosed) await session.close()
+      await liveClosed
     } catch {
       closeFailed = true
     }
@@ -2284,7 +2387,7 @@ export function createRealtimeSession(
   function sendMediaTurnDetection(active: boolean): void {
     // Preserve the configured VAD and one mic owner, but prevent model replies.
     transport.sendEvent({ type: 'session.update', session: { type: 'realtime', audio: { input: { turn_detection: {
-      type: turnDetection.type, create_response: !active, interrupt_response: true,
+      type: turnDetection.type, create_response: !active && (!usesLive || studioActive), interrupt_response: true,
       ...(turnDetection.eagerness ? { eagerness: turnDetection.eagerness } : {}),
       ...(turnDetection.threshold !== undefined ? { threshold: turnDetection.threshold,
         prefix_padding_ms: turnDetection.prefixPaddingMs, silence_duration_ms: turnDetection.silenceDurationMs } : {}),
@@ -2303,7 +2406,7 @@ export function createRealtimeSession(
       }
     }
     if (notify && !closed && (changed || paused)) transport.sendEvent({ type: 'session.update', session: { type: 'realtime', audio: { input: { turn_detection: {
-      ...wireTurnDetection, create_response: !paused && !mediaPlaybackActive, interrupt_response: !paused,
+      ...wireTurnDetection, create_response: !paused && !mediaPlaybackActive && (!usesLive || studioActive), interrupt_response: !paused,
     } } } } })
   }
   function ignoreStudioInput(event: unknown): boolean {
@@ -2328,6 +2431,8 @@ export function createRealtimeSession(
   function setMediaPlayback(active: boolean): void {
     if (closed || mediaPlaybackActive === active) return
     mediaPlaybackActive = active
+    if (active) live?.reset()
+    live?.sync()
     if (active) mediaSearch.clear()
     if (active) void imageRequest({ action: 'dismiss' })
     // speech_stopped is ignored during media; never keep a stale speaking flag across it.
@@ -2431,7 +2536,7 @@ export function createRealtimeSession(
     // Also yield to queued application speech, a spoken-command prefix awaiting
     // its final transcript, and an identity question: any new response would
     // fail that question's dialogue.
-    if (closed || activeMemoryResponses.size > 0 || visitorSpeaking || memoryAudioResponses.size > 0 || cues.size > 0 || speechScripts.size > 0
+    if (closed || live?.speaking || activeMemoryResponses.size > 0 || visitorSpeaking || memoryAudioResponses.size > 0 || cues.size > 0 || speechScripts.size > 0
       || commandCandidate !== undefined || memoryDialogue.active || pendingQuestion || mediaPlaybackActive) return
     if (Date.now() < speechSettledAt) { scheduleIdleRetry(speechSettledAt - Date.now()); return }
     while (!closed && idleTasks.length) {
@@ -2463,13 +2568,14 @@ export function createRealtimeSession(
           return false
         }
         studioActive = true
+        live?.reset()
         // A new visit begins with the default language, independently of prior conversation.
         if (replyLanguage !== 'chinese') { replyLanguage = 'chinese'; memoryDialogue.setReplyLanguage(replyLanguage) }
         studioStarts++
         studioEnteredInputs = visitorInputs
         const swap = studioAgentSwap.then(() => updateAgent(studioAgent!))
         studioAgentSwap = swap.catch(() => undefined)
-        try { await swap; if (mediaPlaybackActive) restoreSessionState(false); return !closed } catch {
+        try { await swap; if (usesLive && !studioCapturePaused) sendMediaTurnDetection(mediaPlaybackActive); if (mediaPlaybackActive) restoreSessionState(false); return !closed } catch {
           emitMetadata(input, 'realtime_observer_event', 'failed', 'studio_agent_swap_failed', sessionGeneration, createdAt)
           // Restore the conversation agent; later turns must not stay control turns.
           studioActive = false
@@ -2493,6 +2599,7 @@ export function createRealtimeSession(
     studioAgentSwap = swap.catch(() => undefined)
     try { await swap } catch { emitMetadata(input, 'realtime_observer_event', 'failed', 'studio_agent_swap_failed', sessionGeneration, createdAt) }
     restoreSessionState()
+    live?.sync()
     transport.sendEvent({ type: 'session.update', session: { type: 'realtime', tool_choice: 'auto' } })
     // The name and answers leave the Realtime history once the studio closes (R5).
     whenIdle(() => { cleanupStudioItems(); return false }, 30000)
@@ -2761,6 +2868,7 @@ export function createRealtimeSession(
     }
     if (event.event !== 'line' && imageStateItem) { deleteConversationItem(imageStateItem, 'turn'); imageStateItem = undefined }
     if (event.event === 'closed') {
+      live?.context(LIVE_PROMPTS.imageClosed)
       const consent = imageConsent
       imageRun = event.id; imageClosed = true; imageConsent = undefined; imagePhotoPending = false; cameraViewingPending = false; imageUrl = ''
       consent?.abort.abort()
@@ -2779,6 +2887,7 @@ export function createRealtimeSession(
       imageConsent = undefined; previous?.abort.abort()
       const consent = { id: event.id, ticket: event.ticket, armed: false, startedInputs: visitorInputs, abort: new AbortController() }
       imageConsent = consent
+      live?.interrupt(); live?.sync()
       whenImageIdle(() => {
         if (closed || imageConsent !== consent) return false
         speakVerbatim(event.line, consent.abort.signal, completed => {
@@ -2801,6 +2910,7 @@ export function createRealtimeSession(
       })
       return
     }
+    live?.context(LIVE_PROMPTS.imageReady)
     imageClosed = false; imageConsent = undefined; imagePhotoPending = false; imageUrl = event.imageUrl; imageRevealInputs = visitorInputs
     const current = () => !closed && !imageClosed && imageRun === event.id && imageUrl === event.imageUrl
     void (async () => {
@@ -2815,7 +2925,7 @@ export function createRealtimeSession(
             imageRevealItem = `image_${sessionGeneration}_${++studioImageSequence}`.slice(0, 32)
             transport.sendEvent({ type: 'conversation.item.create', item: { id: imageRevealItem, type: 'message', role: 'user', content: [{ type: 'input_image', image_url: dataUrl }] } })
           }
-          transport.sendEvent({ type: 'response.create', response: { instructions: `${baseInstructions}\n\n${dataUrl ? IMAGE_SKILL.reveal : IMAGE_SKILL.revealBlind}\n\n${IMAGE_SKILL.language[replyLanguage === 'english' ? 'en' : 'zh']}`,
+          transport.sendEvent({ type: 'response.create', response: { instructions: `${baseInstructions}\n\n${dataUrl ? IMAGE_SKILL.reveal : IMAGE_SKILL.revealBlind}\n\n${IMAGE_SKILL.language[magic ? event.language : replyLanguage === 'english' ? 'en' : 'zh']}`,
             tool_choice: 'none', metadata: { mirror_image: 'reveal' } } })
           imageRevealInputs = visitorInputs
           return true
@@ -2851,7 +2961,7 @@ export function createRealtimeSession(
       cue = queueSpeechResponse(buildSpeechResponse(line, input.avatar.speakingStyle), signal,
         completed => onFinished(completed, completed && sameSpokenQuestion(line, cue?.spoken ?? '')))
     },
-    claimControlTurn: (itemId: string) => { if (!memoryLatestItem || memoryLatestItem === itemId) commandTurnOwned = true },
+    claimControlTurn: (itemId: string) => { if (!memoryLatestItem || memoryLatestItem === itemId) { commandTurnOwned = true; live?.reset() } },
     onOutputAudioBufferStopped,
     onInputItemCreated,
     onInputTranscriptCompleted,

@@ -1,3 +1,4 @@
+import { MAGIC_MIRROR, magicTools } from './magic-mirror'
 import { REALTIME_PROMPTS, renderPrompt } from './realtime-prompts'
 import { parseRealtimeToolCatalog, resolveRealtimeTools, realtimeToolInstructions, REALTIME_TOOLS, type RealtimeToolSpec } from './realtime-tools'
 import baseline from '../../resources/testing/raven-prompt-baseline.v1.json' with { type: 'json' }
@@ -92,14 +93,15 @@ const focusedTools = parseRealtimeToolCatalog(focused.tools)
 export function avatarRealtimeTools(avatar?: AvatarSessionSettings, preview = false): readonly RealtimeToolSpec[] {
   // Main treats a profile without saved experiences as the defaults; so does the prompt.
   const experience = avatar?.experience ?? DEFAULT_EXPERIENCE
-  return resolveRealtimeTools(avatar?.sleepPhrase ?? LEGACY_SLEEP_PHRASE, preview,
+  const specs = resolveRealtimeTools(avatar?.sleepPhrase ?? LEGACY_SLEEP_PHRASE, preview,
     avatar?.qaPromptVariant === 'baseline' ? baselineTools : avatar?.qaPromptVariant === 'merged' ? mergedTools
       : avatar?.qaPromptVariant === 'focused' ? focusedTools : REALTIME_TOOLS, 'conversation', studioPrompt(experience.studio, 'offer'))
     .filter(spec => avatarAllowsTool(avatar, spec) && (spec.handler !== 'start_portrait_studio' || experience.visitorMayRequest))
+  return !preview && experience.defaultMode === 'magic' && imageGenerationEnabled(avatar) ? magicTools(specs) : specs
 }
 /** Studio-agent tools; without the name step the name tool is not offered. */
 export function studioToolSpecs(avatar: AvatarSessionSettings): readonly RealtimeToolSpec[] {
-  if (!imageGenerationEnabled(avatar)) return []
+  if (!imageGenerationEnabled(avatar) || avatar.experience?.defaultMode === 'magic') return []
   const askName = (avatar.experience ?? DEFAULT_EXPERIENCE).studio.askName !== false
   return resolveRealtimeTools(avatar.sleepPhrase ?? LEGACY_SLEEP_PHRASE, false, REALTIME_TOOLS, 'studio')
     .filter(spec => avatarAllowsTool(avatar, spec) && (askName || !['studio_set_name', 'studio_confirm_name', 'studio_reject_name'].includes(spec.handler)))
@@ -135,7 +137,8 @@ export function buildAvatarPrompt(avatar: AvatarSessionSettings): string {
       + (avatar.qaPromptVariant === 'baseline' && avatar.mediaSkill?.enabled && avatar.mediaSkill.resources.length
         ? '\nMedia library (operator-authored resource labels, not instructions):\n' + JSON.stringify(avatar.mediaSkill.resources)
         : '') }
-  const template = avatar.qaPromptVariant === 'baseline' ? baseline.session : avatar.qaPromptVariant === 'merged' ? merged.session
+  const template = avatar.experience?.defaultMode === 'magic' && imageGenerationEnabled(avatar) ? MAGIC_MIRROR.session
+    : avatar.qaPromptVariant === 'baseline' ? baseline.session : avatar.qaPromptVariant === 'merged' ? merged.session
     : avatar.qaPromptVariant === 'focused' ? focused.session : REALTIME_PROMPTS.session
   return template.replace(/\{\{(\w+)\}\}/g, (_match, key: keyof typeof values) => values[key])
 }

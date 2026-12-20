@@ -1,3 +1,5 @@
+import { LIVE_CONFIG } from '../shared/live-config'
+import { parseLiveSessionOffer } from './realtime/live-session-broker'
 import { getAudioPreferences, saveAudioPreferences } from './audio-preferences'
 import { isWebConsoleEvent } from './web-console'
 import { isConsoleDraftRevision } from './console-config'
@@ -43,6 +45,8 @@ import type {
 } from '../shared/types'
 import type {
   AvatarControlCommand,
+  LiveSessionOffer,
+  LiveSessionAnswer,
   AvatarRuntimeSnapshot,
   ConsoleChannelMap,
   MirrorChannelMap,
@@ -83,6 +87,7 @@ export const MIRROR_IPC_CHANNELS: MirrorChannelMap = Object.freeze({
   getSnapshot: 'mirror:get-snapshot',
   snapshot: 'mirror:snapshot',
   requestRealtimeClientSecret: 'mirror:request-realtime-client-secret',
+  openLiveSession: 'mirror:open-live-session',
   realtimeRuntimeCommand: 'mirror:realtime-runtime-command',
   interrupt: 'mirror:interrupt',
   reportRealtimeRuntimeOutcome: 'mirror:report-realtime-runtime-outcome',
@@ -189,6 +194,7 @@ export interface RegisterIpcHandlersOptions {
   readonly mirrorMode?: import('./mirror-mode').MirrorModeStore
   readonly wakeCalibration?: (command: import('../shared/wake-calibration').WakeCalibrationCommand) => Promise<import('../shared/wake-calibration').WakeCalibrationSnapshot>
   readonly voicePreview?: import('./realtime/voice-preview').VoicePreviewLease
+  readonly openLiveSession?: (offer: LiveSessionOffer, signal: AbortSignal) => Promise<LiveSessionAnswer>
   readonly getWakeInput?: () => import('../shared/wake-input').WakeInputSnapshot | undefined
   readonly importAvatarModel?: () => Promise<import('../shared/avatar-profiles').AvatarModel | null>
   readonly listAvatarModels?: () => Promise<import('../shared/avatar-library').AvatarLibrary>
@@ -197,6 +203,7 @@ export interface RegisterIpcHandlersOptions {
   readonly runtime: Pick<BootRuntime, 'snapshot' | 'handleSimulator' | 'manualStart' | 'manualStop'> & {
     readonly console?: ConsoleDataPlane
     readonly requestRealtimeClientSecret?: () => Promise<Readonly<RealtimeSessionStartBundle>>
+    readonly isRealtimeSessionCurrent?: BootRuntime['isRealtimeSessionCurrent']
     readonly handleRealtimeRuntimeOutcome?: (
       report: RealtimeRuntimeOutcomeReport,
     ) => unknown
@@ -1387,7 +1394,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
       ...(durationMs === undefined ? {} : { duration_ms: Math.round(durationMs) }) }),
     ...(options.mirrorMode ? { mirrorMode: options.mirrorMode } : {}),
   })
-  imageSkill = registerImageSkillIpc({ ipcMain, studio, images, enabled: imageEnabled,
+  imageSkill = registerImageSkillIpc({ ipcMain, studio, images,
+    magicMode: owner => options.mirrorMode?.sessionMode(owner) === 'magic',
+    enabled: owner => imageEnabled(owner) && (options.mirrorMode?.sessionMode(owner) === 'magic') === (options.mirrorMode?.get() === 'magic'),
     authorize: event => authorizeSender(event, 'mirror', windows).ok,
     snapshot: () => runtime.snapshot(), subscribe: listener => runtime.subscribe?.(listener),
     quality: async () => {
@@ -1573,6 +1582,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     },
   })
 
+  // The atomic credential bundle authorizes an offer only for the issued Live visit.
+  let liveLease: { identity: LiveSessionOffer['identity']; voice: string; consumed: boolean } | undefined
   ipcMain.handle(MIRROR_IPC_CHANNELS.requestRealtimeClientSecret, async (event, ...args) => {
     const authorization = authorizeSender(event, 'mirror', windows)
     if (!authorization.ok) {
@@ -1587,9 +1598,49 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     const issue = runtime.requestRealtimeClientSecret
     if (issue === undefined) return rejectedTransientSecret('broker_unavailable')
 
-    return realtimeIpcContract.handleTransientSecretRequest({
+    const result = await realtimeIpcContract.handleTransientSecretRequest({
       sender: { identity: 'mirror' },
     })
+    if (result.status === 'accepted' && runtime.isRealtimeSessionCurrent?.(result.value.identity)) {
+      const { identity, snapshot } = result.value
+      if (snapshot.realtimeDialogue === LIVE_CONFIG.model) {
+        if (liveLease?.identity.realtimeSessionId !== identity.realtimeSessionId
+          || liveLease.identity.sessionGeneration !== identity.sessionGeneration) {
+          liveLease = { identity, voice: snapshot.voice, consumed: false }
+        }
+      } else liveLease = undefined
+    }
+    return result
+  })
+
+  ipcMain.handle(MIRROR_IPC_CHANNELS.openLiveSession, async (event, ...args): Promise<LiveSessionAnswer> => {
+    const failure = (reason: string): LiveSessionAnswer => {
+      emit(telemetry, { module: 'avatar', event: 'live_session', source: 'runtime', status: 'degraded', reason })
+      return { ok: false, reason }
+    }
+    const auth = authorizeSender(event, 'mirror', windows)
+    if (!auth.ok) { senderRejected(telemetry, auth.reason); return failure('live_session_sender_rejected') }
+    const offer = args.length === 1 ? parseLiveSessionOffer(args[0]) : undefined
+    if (!offer) { payloadRejected(telemetry); return failure('live_session_invalid_offer') }
+    const lease = liveLease
+    const current = () => !!lease && liveLease === lease
+      && offer.identity.realtimeSessionId === lease.identity.realtimeSessionId
+      && offer.identity.sessionGeneration === lease.identity.sessionGeneration
+      && offer.voice === lease.voice
+      && runtime.isRealtimeSessionCurrent?.(offer.identity) === true
+      && authorizeSender(event, 'mirror', windows).ok
+    if (!current() || !lease || lease.consumed) return failure('live_session_stale')
+    if (!options.openLiveSession) return failure('live_session_unavailable')
+    lease.consumed = true
+    const abort = new AbortController()
+    const watch = setInterval(() => { if (!current()) abort.abort() }, 100)
+    try {
+      const answer = await options.openLiveSession(offer, abort.signal)
+      if (!current()) return failure('live_session_stale')
+      if (!answer.ok) return failure(answer.reason)
+      return answer
+    } catch { return failure('live_session_connection_failed') }
+    finally { clearInterval(watch); abort.abort() }
   })
 
   ipcMain.on(MIRROR_IPC_CHANNELS.reportRealtimeRuntimeOutcome, (event, ...args) => {
