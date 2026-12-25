@@ -48,6 +48,7 @@ export interface AvatarProfile {
   /** Interactive Studio content (the saved default mode is superseded by the Mirror switch); Main normalizes a missing value. */
   experience?: AvatarExperience
   wakePhrase?: string
+  magicWakePhrase?: string
   sleepPhrase?: string
   cloudSearchPhrase?: string
   wakeTuning?: AvatarWakeTuning

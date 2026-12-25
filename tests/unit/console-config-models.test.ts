@@ -908,6 +908,29 @@ describe('Phase 0 Task 9B Gate 9B.1 Config + Models controller RED contract', ()
     expect(avatars[1].wakePhrase).toBe('你好小蓮')
   })
 
+  it('checks the independent Magic Mirror and Studio keywords before publishing without replacing Conversation', async () => {
+    const inspected: string[] = []
+    let available = true
+    const h = makeController({ validateWakeConfig: wake => { inspected.push(wake.phrase); return available } })
+    const catalog = avatarCatalogFor(h.initialSlots.draft)
+    const avatar = catalog.avatars[0]!
+    avatar.voice = 'coral'
+    avatar.magicWakePhrase = '魔鏡你好'
+    avatar.experience!.studio.wakePhrase = '你好畫家'
+    expect((await h.controller.saveDraft({ ...safeDraftInput(h.initialSlots.draft), avatarCatalog: catalog })).ok).toBe(true)
+    expect(await h.controller.testDraft()).toMatchObject({ ok: true, value: { result: 'mock_passed' } })
+    expect(inspected).toEqual(['魔鏡你好', '你好畫家'])
+    available = false
+    expect(await h.controller.publish(diffConfirmation(await readDiff(h.controller, 'publish')))).toMatchObject({ ok: false })
+    expect((await h.service.read()).active.avatarCatalog?.avatars[0]?.magicWakePhrase).toBeUndefined()
+    available = true
+    await h.controller.testDraft()
+    expect((await h.controller.publish(diffConfirmation(await readDiff(h.controller, 'publish')))).ok).toBe(true)
+    const active = (await h.service.read()).active
+    expect(active.avatarCatalog!.avatars[0]!.magicWakePhrase).toBe('魔鏡你好')
+    expect(active.wake.phrase).toBe(h.initialSlots.draft.wake.phrase)
+  })
+
   it('does not let an unchanged unavailable wake package gate unrelated Draft changes', async () => {
     let validationCalls = 0
     const harness = makeController({
@@ -1470,6 +1493,7 @@ describe('Phase 0 Task 9B Console-only IPC/auth RED contract', () => {
       findMedia: 'mirror:find-media',
       mediaSkill: 'mirror:media-skill',
       searchYoutube: 'mirror:search-youtube',
+      readDeveloperFrame: 'mirror:read-developer-frame',
       reportRealtimeRuntimeOutcome: 'mirror:report-realtime-runtime-outcome',
       reportRealtimeFailure: 'mirror:report-realtime-failure',
       reportRealtimeMetadata: 'mirror:report-realtime-metadata',
@@ -1484,6 +1508,7 @@ describe('Phase 0 Task 9B Console-only IPC/auth RED contract', () => {
       getSnapshot: 'mirror:get-snapshot',
       snapshot: 'mirror:snapshot',
       requestRealtimeClientSecret: 'mirror:request-realtime-client-secret',
+      openLiveSession: 'mirror:open-live-session',
       interrupt: 'mirror:interrupt',
       realtimeRuntimeCommand: 'mirror:realtime-runtime-command',
       sleepRequest: 'mirror:sleep-request',

@@ -56,6 +56,7 @@ export const avatarCatalogSchema = z.object({
     experience: z.custom<AvatarExperience>(value => parseAvatarExperience(value) !== null, 'Invalid experience settings')
       .transform(value => parseAvatarExperience(value)!).default(() => defaultExperience()),
     wakePhrase: z.string().trim().refine(validSpokenPhrase, 'Invalid wake phrase').optional(),
+    magicWakePhrase: z.string().refine(validSpokenPhrase, 'Invalid Magic Mirror wake phrase').transform(value => value.trim()).optional(),
     sleepPhrase: z.string().trim().refine(validSpokenPhrase, 'Invalid sleep phrase').optional(),
     cloudSearchPhrase: z.string().trim().refine(validSpokenPhrase, 'Invalid online search phrase').optional(),
     wakeTuning: z.object({

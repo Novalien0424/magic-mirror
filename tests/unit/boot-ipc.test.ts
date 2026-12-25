@@ -1,3 +1,5 @@
+import * as imageService from '../../src/main/avatar/image-service'
+import { defaultExperience, sessionExperience, STUDIO_MIRROR_CHANNEL } from '../../src/shared/portrait-studio'
 import { LIVE_CONFIG } from '../../src/shared/live-config'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -716,6 +718,53 @@ describe('Phase 0 Task 8 Main boot and IPC RED contract', () => {
     expect(JSON.stringify(checked)).not.toContain('data:image')
     } finally { vi.useRealTimers() }
   })
+  it('keeps the developer preview in the active Magic Mirror session and shares the USB capture', async () => {
+    const fixtures = makeTrackedRendererWindows(), events: MetadataEvent[] = []
+    const snapshot = { ...createStartingSnapshot(), lifecycle: 'active', realtimeSessionId: 'developer-session', sessionGeneration: 3 }
+    const identity = { realtimeSessionId: snapshot.realtimeSessionId, sessionGeneration: snapshot.sessionGeneration }
+    let mode: 'magic' | 'conversation' = 'magic'
+    let sessionMode: typeof mode | 'conversation' = 'magic'
+    const mirrorMode = { get: () => mode, sessionMode: () => sessionMode, set: () => false, subscribe: () => () => {} }
+    const frame = { dataUrl: 'data:image/jpeg;base64,/9j//9k=', width: 1920, height: 1080, faceCount: 1,
+      faces: [{ x: 0.25, y: 0.25, width: 0.5, height: 0.5 }] }
+    let finish!: (value: typeof frame) => void
+    const captureCamera = vi.fn(() => new Promise<typeof frame>(resolve => { finish = resolve }))
+    const registered = registerTestIpcHandlers(makeLifecycleNeutralMetadataRuntime([], snapshot) as never,
+      fixtures.windows, events, undefined, { captureCamera, mirrorMode })
+    const preview = registered.handlers.get(MIRROR_IPC_CHANNELS.readDeveloperFrame)!
+    const mirror = { sender: fixtures.mirrorSender, senderFrame: fixtures.mirrorFrame }
+    const console = { sender: fixtures.consoleSender, senderFrame: fixtures.consoleFrame }
+    expect(await preview(console, identity)).toBeNull()
+    expect(await preview(mirror, { ...identity, path: '/private' })).toBeNull()
+    expect(await preview(mirror, { ...identity, sessionGeneration: 2 })).toBeNull()
+    snapshot.lifecycle = 'dormant'
+    expect(await preview(mirror, identity)).toBeNull()
+    snapshot.lifecycle = 'active'
+    mode = 'conversation'
+    expect(await preview(mirror, identity)).toBeNull()
+    mode = 'magic'
+    sessionMode = 'conversation'
+    expect(await preview(mirror, identity)).toBeNull()
+    sessionMode = 'magic'
+    expect(captureCamera).not.toHaveBeenCalled()
+
+    const pending = preview(mirror, identity)
+    const check = registered.handlers.get('console:check-camera')!(console)
+    await Promise.resolve()
+    expect(captureCamera).toHaveBeenCalledOnce()
+    finish(frame)
+    expect(await pending).toEqual(frame)
+    expect(await check).toEqual({ ok: true, value: { status: 'ready', width: frame.width, height: frame.height } })
+    expect(await registered.handlers.get('mirror:capture-camera')!(mirror, identity)).toBeNull()
+
+    const stale = preview(mirror, identity)
+    await Promise.resolve()
+    expect(captureCamera).toHaveBeenCalledTimes(2)
+    snapshot.sessionGeneration++
+    finish(frame)
+    expect(await stale).toBeNull()
+    expect(JSON.stringify(events)).not.toContain('data:image')
+  })
   it('restricts folder configuration to Console and rejects renderer-supplied paths', async () => {
     const fixtures = makeTrackedRendererWindows(), events: MetadataEvent[] = []
     const mediaFolders = vi.fn(async () => ({ own: null, shared: null, entries: [] }))
@@ -1156,6 +1205,82 @@ describe('Phase 0 Task 8 Main boot and IPC RED contract', () => {
     expect(broker).toHaveBeenCalledOnce()
   })
 
+  it.each(['studio_default', 'chat'] as const)('scopes Live Studio offers to each Main-owned visit (%s)', async mode => {
+    const fixture = makeTrackedRendererWindows()
+    const identity = { realtimeSessionId: 'synthetic-studio', sessionGeneration: 1 }
+    const snapshot = { configVersion: 7, fingerprint: 'synthetic-fingerprint', sdkVersion: '0.20.0',
+      realtimeDialogue: LIVE_CONFIG.model, inputTranscription: 'synthetic-transcribe', memoryExtractor: 'synthetic-model',
+      voice: 'cedar', reasoningEffort: 'low', turnDetectionProfile: 'semantic-vad', takenAt: FIXED_TIME }
+    const experience = { ...defaultExperience(), defaultMode: mode === 'studio_default' ? 'portrait_studio' as const : 'conversation' as const,
+      visitorMayRequest: true }
+    const avatar = { name: 'Synthetic', personality: 'Synthetic persona', speakingStyle: 'Plain',
+      wakeGreeting: 'Hello', sleepFarewell: 'Goodbye', experience: sessionExperience(experience) }
+    const appSnapshot = { ...startingSnapshot(), lifecycle: 'active', ...identity }
+    const broker = vi.fn(async () => ({ ok: true, sdp: 'synthetic-answer' }))
+    const runtime = { ready: Promise.resolve(), snapshot: () => appSnapshot,
+      handleSimulator: async () => ({ op: 'success' as const }),
+      getAvatarSkillsForRuntime: () => ({ imageGeneration: true }),
+      getPublishedSceneConfigForRuntime: async () => ({
+        avatarCatalog: { activeAvatarId: 'synthetic', avatars: [{ id: 'synthetic', experience }] },
+      }),
+      requestRealtimeClientSecret: async () => ({ identity, snapshot, avatar, clientSecret: { value: 'ek_synthetic-secret' } }),
+      isRealtimeSessionCurrent: (candidate: typeof identity) => candidate.realtimeSessionId === identity.realtimeSessionId
+        && candidate.sessionGeneration === identity.sessionGeneration }
+    const images = imageService.createAvatarImageService({
+      credentials: { get: async () => ({ accessToken: 'synthetic', accountId: 'synthetic' }),
+        refreshAfterRejection: async () => null, status: async () => ({ status: 'signed_in' }) },
+      report: vi.fn(),
+      fetchImpl: vi.fn(async () => { throw Error('unexpected_provider_request') }),
+    })
+    const spy = vi.spyOn(imageService, 'createAvatarImageService').mockReturnValue(images)
+    try {
+      const registered = registerTestIpcHandlers(runtime, fixture.windows, [], undefined, { openLiveSession: broker })
+      const mirror = { sender: fixture.mirrorSender, senderFrame: fixture.mirrorFrame }
+      const open = registered.handlers.get(MIRROR_IPC_CHANNELS.openLiveSession)!
+      const issue = () => registered.handlers.get(MIRROR_IPC_CHANNELS.requestRealtimeClientSecret)!(mirror)
+      const request = (request: unknown) => registered.handlers.get(STUDIO_MIRROR_CHANNEL)!(mirror, { identity, request })
+      const chat = { identity, voice: 'cedar', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n',
+        instructions: 'Synthetic persona', backendInstructions: 'Synthetic backend', tools: [] }
+      const studio = { ...chat, studio: true, tools: [{ name: 'studio_answer', description: 'Answer', parameters: {} }] }
+      const stale = { ok: false, reason: 'live_session_stale' }
+      const accepted = { ok: true, sdp: 'synthetic-answer' }
+      expect(await open(mirror, studio)).toEqual(stale)
+      expect(await issue()).toMatchObject({ status: 'accepted' })
+      if (mode === 'studio_default') {
+        expect(await open(mirror, { ...studio, tools: [{ name: 'memory', description: 'Memory', parameters: {} }] }))
+          .toMatchObject({ ok: false, reason: 'live_session_invalid_offer' })
+        expect(await open(mirror, studio)).toEqual(accepted)
+        expect(await open(mirror, studio)).toEqual(stale)
+      } else {
+        expect(await open(mirror, studio)).toEqual(stale)
+        expect(await open(mirror, chat)).toEqual(accepted)
+      }
+      const start = () => request({ action: 'start', source: 'visitor' })
+      expect(await start()).toMatchObject({ status: 'accepted' })
+      expect(await open(mirror, studio)).toEqual(mode === 'studio_default' ? stale : accepted)
+      expect(await issue()).toMatchObject({ status: 'accepted' })
+      expect(await open(mirror, studio)).toEqual(stale)
+      expect(await request({ action: 'exit' })).toMatchObject({ status: 'accepted' })
+      expect(await open(mirror, studio)).toEqual(stale)
+      expect(await open(mirror, chat)).toEqual(mode === 'studio_default' ? accepted : stale)
+      expect(await start()).toMatchObject({ status: 'accepted' })
+      // Leaving a Studio while its SDP exchange is pending retires the offer.
+      let resolveAnswer!: (value: typeof accepted) => void
+      broker.mockImplementationOnce(() => new Promise(resolve => { resolveAnswer = resolve }))
+      const pending = open(mirror, studio)
+      await vi.waitFor(() => expect(broker).toHaveBeenCalledTimes(3))
+      expect(await request({ action: 'exit' })).toMatchObject({ status: 'accepted' })
+      resolveAnswer(accepted)
+      expect(await pending).toEqual(stale)
+      // A later authorized run may still have one fresh Live transport.
+      expect(await start()).toMatchObject({ status: 'accepted' })
+      expect(await open(mirror, studio)).toEqual(accepted)
+      expect(await open(mirror, studio)).toEqual(stale)
+      expect(await request({ action: 'exit' })).toMatchObject({ status: 'accepted' })
+      expect(broker).toHaveBeenCalledTimes(4)
+    } finally { spy.mockRestore() }
+  })
+
   it('keeps exact Mirror and Console channel allowlists', () => {
     expect(MIRROR_IPC_CHANNELS).toEqual({
       reportRealtimeRuntimeOutcome: 'mirror:report-realtime-runtime-outcome',
@@ -1165,6 +1290,7 @@ describe('Phase 0 Task 8 Main boot and IPC RED contract', () => {
       mediaSkill: 'mirror:media-skill',
       findMedia: 'mirror:find-media',
       searchYoutube: 'mirror:search-youtube',
+      readDeveloperFrame: 'mirror:read-developer-frame',
       realtimeRuntimeCommand: 'mirror:realtime-runtime-command',
       getSnapshot: 'mirror:get-snapshot',
       snapshot: 'mirror:snapshot',

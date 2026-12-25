@@ -1248,7 +1248,7 @@ export function ConfigPanel({
             />
           </HelpField>
           <HelpField fieldPath="wake.phrase" help={FIELD_HELP.wakePhrase}>
-            <span>Wake phrase</span>
+            <span>Conversation wake phrase</span>
             <input
               type="text"
               value={draft?.wake.phrase ?? ''}
@@ -2132,6 +2132,7 @@ export function App(): React.JSX.Element {
   const [loopCancel, setLoopCancel] = useState(0)
   const [mirrorMode, setMirrorMode] = useState<MirrorMode | undefined>(undefined)
   const [studioWakePhrase, setStudioWakePhrase] = useState<string | undefined>(undefined)
+  const [magicWakePhrase, setMagicWakePhrase] = useState<string | undefined>(undefined)
   const [activePage, setActivePage] = useState<(typeof PAGES)[number]>('Mirror')
   const [systemPage, setSystemPage] = useState<(typeof SYSTEM_PAGES)[number]>('Devices')
   const [avatarEditing, setAvatarEditing] = useState(false)
@@ -2611,7 +2612,8 @@ export function App(): React.JSX.Element {
           </nav>
           <RuntimeStatusStrip store={runtimeStore} lifecycle={overviewState.status === 'success' ? overviewState.value.lifecycle : undefined}
             operatorLoop={operatorLoop} mirrorMode={mirrorMode}
-            phrase={mirrorMode === 'studio' ? studioWakePhrase : configState.status === 'success' ? configState.value.active.wake.phrase : undefined} />
+            phrase={mirrorMode === 'magic' ? magicWakePhrase : mirrorMode === 'studio' ? studioWakePhrase
+              : configState.status === 'success' ? configState.value.active.wake.phrase : undefined} />
         </header>
 
         <section className="live-bar" aria-label="Live controls">
@@ -2632,7 +2634,7 @@ export function App(): React.JSX.Element {
               />
               <StudioLiveControls bridge={bridgeRef.current} bridgeAvailable={bridgeAvailable} visible
                 lifecycle={overviewState.status === 'success' ? overviewState.value.lifecycle : undefined} onMessage={showLive}
-                onStatus={status => { setMirrorMode(status.mirrorMode); setStudioWakePhrase(status.wakePhrase) }} />
+                onStatus={status => { setMirrorMode(status.mirrorMode); setStudioWakePhrase(status.wakePhrase); setMagicWakePhrase(status.magicWakePhrase) }} />
             </>}
             <div className="live-bar__group live-bar__group--end" role="group" aria-label="Scenes">
               <HelpButton placement="below" className="console__danger" disabled={!bridgeAvailable} onClick={stopAll}

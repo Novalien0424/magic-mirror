@@ -32,12 +32,13 @@ export function bindRealtimeTools(specs: readonly RealtimeToolSpec[], handlers: 
       // The confirmation receipt belongs to the application-owned dialogue.
       const { confirmation: _confirmation, ...modelMemory } = memory ?? {}
       const { status, code } = spec.results[outcome]
-      const payload = { status, code: image?.code ?? failureCode ?? code, ...(memory ? { memory: modelMemory } : {}), ...(media ? { media } : {}), ...(youtube ? { youtube } : {}), ...(next ? { next } : {}), ...(playback ? { playback } : {}),
+      const routedYoutube = spec.handler === 'find_media' && youtube && !media
+      const payload = { status, code: image?.code ?? failureCode ?? (routedYoutube ? youtube.code : code), ...(memory ? { memory: modelMemory } : {}), ...(media ? { media } : {}), ...(youtube ? { youtube } : {}), ...(next ? { next } : {}), ...(playback ? { playback } : {}),
         ...(image?.next ? { next: image.next } : {}),
         // Studio guidance is application/operator text. Guest names stay out: Main reads back the one candidate itself.
         ...(studio ? { studio: { code: studio.code }, ...(studio.next ? { next: studio.next } : {}) } : {}),
         // Owner 2026-11-07: a requested song found online plays without a choice question.
-        ...(spec.handler === 'search_youtube' && youtube?.code === 'youtube_search_results' && youtube.videos.length ? { next: REALTIME_PROMPTS.mediaOnlinePlay } : {}),
+        ...((spec.handler === 'search_youtube' || routedYoutube) && youtube?.code === 'youtube_search_results' && youtube.videos.length ? { next: REALTIME_PROMPTS.mediaOnlinePlay } : {}),
         ...(spec.handler === 'find_media' && media?.code === 'media_discovery_no_match'
           ? { next: next === 'search_youtube' ? REALTIME_PROMPTS.mediaOnlineSearch : REALTIME_PROMPTS.mediaNoMatch } : {}),
         ...(failureCode === 'media_source_restricted' || failureCode === 'media_source_unconfirmed' ? { next: REALTIME_PROMPTS.mediaNoMatch } : {}),

@@ -1,11 +1,19 @@
 import { isBackgroundResult } from '@openai/agents/realtime'
 
+export interface LiveTaskHooks {
+  begin(turn: number): void
+  preserves(turn: number, name: string): boolean
+  end?(turn: number): void
+}
+
 interface LiveDelegationOptions {
   send(event: Record<string, unknown>): void
-  invoke(name: string, args: string): Promise<unknown>
+  invoke(name: string, args: string, turn?: number): Promise<unknown>
   report(reason: string): void
-  finalized?(): void
+  finalized?(turn?: number): void
   visitorTurn?(): number
+  applicationOwnsReply?(): boolean
+  task?: LiveTaskHooks
 }
 
 interface PendingCall {
@@ -19,6 +27,7 @@ interface PendingResponse {
   id: string
   delegationId: string | null
   turn: number | undefined
+  stillCurrent?: () => boolean
   calls: Map<string, PendingCall>
   completed: boolean
   invalid: boolean
@@ -45,19 +54,41 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
   const seenCalls = new Set<string>()
   const seenDelegations = new Map<string, number | undefined>()
   const retiredDelegations = new Set<string>()
+  const pending = new Map<string | null, PendingResponse>()
+  // A response.create command cannot select a delegation on the wire.
+  // When the provider supplies the command correlation, retain its owner.
+  // Keep only metadata, for the lifetime of this session.
+  const continuations = new Map<string, Pick<PendingResponse, 'turn' | 'delegationId'> & { consumed: boolean }>()
+  const retiredContinuations = new Set<string>()
   let current: PendingResponse | undefined
+  let requested: Pick<PendingResponse, 'turn' | 'stillCurrent'> | undefined
   let closed = false
   let eventNumber = 0
   let serial = Promise.resolve()
-  const active = (response: PendingResponse) => !closed && current === response
+  const active = (response: PendingResponse) => !closed && pending.get(response.delegationId) === response
+
+  function begin(delegationId: string, origin?: Pick<PendingResponse, 'turn'>) {
+    if (seenDelegations.has(delegationId)) return
+    const turn = origin ? origin.turn : options.visitorTurn?.()
+    seenDelegations.set(delegationId, turn)
+    if (!origin && turn !== undefined) options.task?.begin(turn)
+  }
+
+  function allows(response: PendingResponse, call: PendingCall): boolean {
+    if (response.stillCurrent && !response.stillCurrent()) return false
+    if (response.turn === options.visitorTurn?.()) return true
+    return response.turn !== undefined && !!options.task?.preserves(response.turn, call.name)
+  }
 
   function report(reason: string) {
     try { options.report(reason) } catch { /* diagnostics cannot gate tools */ }
   }
 
-  function send(event: Record<string, unknown>): boolean {
+  function send(event: Record<string, unknown>, origin?: PendingResponse): boolean {
     try {
-      options.send({ ...event, event_id: 'mirror_live_tool_' + (++eventNumber) })
+      const event_id = 'mirror_live_tool_' + (++eventNumber)
+      options.send({ ...event, event_id })
+      if (options.task && origin) continuations.set(event_id, { turn: origin.turn, delegationId: origin.delegationId, consumed: false })
       return true
     } catch {
       report('live_delegation_send_failed')
@@ -66,16 +97,24 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
   }
 
   async function settle(response: PendingResponse) {
-    let silent = false
+    // Never continue a required-tool step on its own result. Even a rejected
+    // action needs a fresh visitor turn before it can try another tool.
+    let silent = options.applicationOwnsReply?.() ?? false
+    let stopTask = false
     for (const call of response.calls.values()) {
       if (!active(response)) return
       let result: unknown = rejected
-      if (response.turn !== options.visitorTurn?.()) {
+      if (stopTask || !allows(response, call)) {
         report('live_tool_stale')
         result = { status: 'ignored', code: 'tool_unavailable' }
         silent = true
+        stopTask = !!options.task
       } else if (call.valid) {
-        try { result = await options.invoke(call.name, call.args) }
+        try {
+          result = options.task
+            ? await options.invoke(call.name, call.args, response.turn)
+            : await options.invoke(call.name, call.args)
+        }
         catch { report('live_delegation_tool_failed'); result = failed }
       }
       if (!active(response)) return
@@ -85,6 +124,13 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
         silent = true
         result = result.content
       }
+      if (options.task && response.turn !== options.visitorTurn?.()
+        && (!call.valid || !allows(response, call) || record(result)?.status !== 'accepted')) {
+        // The original action may have completed during later speech. Return
+        // its result, but never restart unauthorized or rejected work.
+        silent = true
+        stopTask = true
+      }
       let output: string
       try {
         output = JSON.stringify(result)
@@ -92,25 +138,49 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
       } catch {
         report('live_delegation_output_invalid')
         output = JSON.stringify(failed)
+        if (options.task && response.turn !== options.visitorTurn?.()) {
+          silent = true
+          stopTask = true
+        }
       }
       if (!send({ type: 'response.item.create', item: {
         type: 'function_call_output', call_id: call.id, output,
       } })) return
     }
-    if (active(response) && response.calls.size && !silent) send({ type: 'response.create' })
+    if (active(response) && response.calls.size && !silent) send({ type: 'response.create' }, response)
+    if (stopTask) {
+      if (response.delegationId) retiredDelegations.add(response.delegationId)
+      if (response.turn !== undefined) options.task?.end?.(response.turn)
+    }
   }
 
-  function discard() {
-    current?.calls.clear()
+  function discard(response?: PendingResponse) {
+    if (response) {
+      response.calls.clear()
+      if (pending.get(response.delegationId) === response) pending.delete(response.delegationId)
+      if (current === response) current = undefined
+      return
+    }
+    for (const pendingResponse of pending.values()) pendingResponse.calls.clear()
+    pending.clear()
     current = undefined
   }
 
   function handle(envelope: Record<string, unknown>): void {
     if (closed) return
+    const correlationId = typeof envelope.client_event_id === 'string' ? envelope.client_event_id : undefined
+    const correlated = correlationId ? continuations.get(correlationId) : undefined
+    const retired = !!correlationId && retiredContinuations.has(correlationId)
+      || !!correlated?.delegationId && retiredDelegations.has(correlated.delegationId)
     if (envelope.type === 'session.delegation.created') {
       const delegation = record(envelope.delegation)
       if (delegation?.target === 'responses' && identifier(delegation.id)) {
-        if (!seenDelegations.has(delegation.id)) seenDelegations.set(delegation.id, options.visitorTurn?.())
+        if (retired || correlated?.consumed) {
+          if (!seenDelegations.has(delegation.id)) retiredDelegations.add(delegation.id)
+          report('live_delegation_stale')
+          return
+        }
+        if (!retiredDelegations.has(delegation.id)) begin(delegation.id, correlated)
       }
       return
     }
@@ -127,18 +197,51 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
       if (!identifier(responseId)) { report('live_delegation_event_invalid'); return }
       if (seenResponses.has(responseId)) { report('live_delegation_duplicate'); return }
       seenResponses.add(responseId)
+      if (retired || correlated?.consumed) {
+        if (delegationId && !seenDelegations.has(delegationId)) retiredDelegations.add(delegationId)
+        report('live_delegation_stale')
+        return
+      }
+      if (correlated) correlated.consumed = true
       // A later response in the same delegation still belongs to the original speaker's turn.
-      if (delegationId && !seenDelegations.has(delegationId)) seenDelegations.set(delegationId, options.visitorTurn?.())
-      const turn = delegationId ? seenDelegations.get(delegationId) : options.visitorTurn?.()
-      if (current?.calls.size) report('live_delegation_superseded')
-      discard()
-      current = { id: responseId, delegationId, turn, calls: new Map(), completed: false, invalid: false }
+      if (delegationId) begin(delegationId, correlated)
+      // An explicit user item can resume the delegation waiting at a background
+      // tool result. Only that requested response gets the new turn. Ordinary
+      // continuations stay bound to their original delegation, as before.
+      const origin = requested ?? { turn: correlated ? correlated.turn : delegationId ? seenDelegations.get(delegationId) : options.visitorTurn?.() }
+      requested = undefined
+      if (options.task && correlated && delegationId && seenDelegations.get(delegationId) !== correlated.turn) {
+        report('live_delegation_stale')
+        return
+      }
+      const previous = options.task ? pending.get(delegationId) : current
+      if (options.task) {
+        if (previous) {
+          // Output items have no response id. Two unfinished responses for
+          // one delegation cannot be associated safely. Preserve a completed
+          // response's in-flight tool, or invalidate an unfinished response.
+          report('live_delegation_superseded')
+          if (!previous.completed) previous.invalid = true
+          return
+        }
+      } else {
+        if (previous?.calls.size) report('live_delegation_superseded')
+        discard()
+      }
+      if (options.task && !delegationId && !correlated && !origin.stillCurrent) {
+        // Null delegations without correlation cannot safely establish a task
+        // owner. They may be continuations of work from a previous visitor.
+        report('live_delegation_stale')
+        return
+      }
+      current = { id: responseId, delegationId, ...origin, calls: new Map(), completed: false, invalid: false }
+      pending.set(delegationId, current)
       return
     }
 
     if (event.type !== 'response.output_item.done' && event.type !== 'response.completed'
       && event.type !== 'response.failed' && event.type !== 'response.incomplete' && event.type !== 'response.cancelled') return
-    const response = current
+    const response = options.task ? pending.get(delegationId) : current
     if (!response || response.delegationId !== delegationId || (responseId !== undefined && responseId !== response.id)) {
       report('live_delegation_stale')
       return
@@ -173,22 +276,29 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
 
     if (event.type !== 'response.completed' || record(event.response)?.status !== 'completed') {
       report('live_delegation_response_failed')
-      discard()
+      discard(response)
+      if (response.turn !== undefined) options.task?.end?.(response.turn)
       return
     }
     response.completed = true
     if (response.invalid || !response.calls.size) {
-      discard()
-      if (!response.invalid) options.finalized?.()
+      discard(response)
+      if (!response.invalid) {
+        if (options.task) options.finalized?.(response.turn)
+        else options.finalized?.()
+      }
+      if (response.turn !== undefined) options.task?.end?.(response.turn)
       return
     }
     serial = serial.then(() => settle(response)).catch(() => report('live_delegation_tool_failed')).finally(() => {
-      response.calls.clear()
-      if (active(response)) current = undefined
+      discard(response)
     })
   }
 
   function reset(): void {
+    requested = undefined
+    for (const id of continuations.keys()) retiredContinuations.add(id)
+    continuations.clear()
     for (const id of seenDelegations.keys()) retiredDelegations.add(id)
     seenDelegations.clear()
     discard()
@@ -196,6 +306,14 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
 
   return {
     handle,
+    requestReply(text: string, stillCurrent: () => boolean) {
+      if (closed || pending.size || requested || !stillCurrent()) return false
+      const turn = options.visitorTurn?.()
+      if (!send({ type: 'response.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } })
+        || !send({ type: 'response.create' })) return false
+      requested = { turn, stillCurrent }
+      return true
+    },
     reset,
     close() { closed = true; reset() },
   }

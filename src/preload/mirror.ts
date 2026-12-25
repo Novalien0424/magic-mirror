@@ -540,6 +540,7 @@ const bridge: MirrorBridge = {
 
   async openLiveSession(input: LiveSessionOffer): Promise<LiveSessionAnswer> {
     const result: unknown = await ipcRenderer.invoke(OPEN_LIVE_SESSION_CHANNEL, {
+      ...(input.studio === undefined ? {} : { studio: input.studio }),
       identity: input.identity, sdp: input.sdp, instructions: input.instructions,
       backendInstructions: input.backendInstructions, voice: input.voice, tools: input.tools,
     })
@@ -592,6 +593,15 @@ const bridge: MirrorBridge = {
     if (!identity || typeof identity.realtimeSessionId !== 'string'
       || !Number.isSafeInteger(identity.sessionGeneration) || identity.sessionGeneration <= 0) return null
     const frame: unknown = await ipcRenderer.invoke('mirror:capture-camera', {
+      realtimeSessionId: identity.realtimeSessionId, sessionGeneration: identity.sessionGeneration,
+    })
+    return isCameraSnapshot(frame) ? frame : null
+  },
+
+  async readDeveloperFrame(identity) {
+    if (!identity || typeof identity.realtimeSessionId !== 'string'
+      || !Number.isSafeInteger(identity.sessionGeneration) || identity.sessionGeneration <= 0) return null
+    const frame: unknown = await ipcRenderer.invoke('mirror:read-developer-frame', {
       realtimeSessionId: identity.realtimeSessionId, sessionGeneration: identity.sessionGeneration,
     })
     return isCameraSnapshot(frame) ? frame : null

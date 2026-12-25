@@ -5,7 +5,7 @@ import { HelpField } from './HelpField'
 import { NumberInput } from './NumberInput'
 import { FIELD_HELP } from './field-help-text'
 import type { AvatarProfile, AvatarWakeTuning } from '../../shared/avatar-profiles'
-import { DEFAULT_CLOUD_SEARCH_PHRASE, DEFAULT_WAKE_PHRASE, LEGACY_SLEEP_PHRASE } from '../../shared/avatar-commands'
+import { DEFAULT_CLOUD_SEARCH_PHRASE, DEFAULT_WAKE_PHRASE, LEGACY_SLEEP_PHRASE, validSpokenPhrase } from '../../shared/avatar-commands'
 import { DEFAULT_PRESENTATION } from '../../shared/presentation'
 import { WakeCalibrationPanel } from './WakeCalibrationPanel'
 
@@ -30,6 +30,7 @@ export function AvatarCharacterEditor({ avatar, onChange, disabled, focusName, o
     wakeGreeting: avatar.presentation.wakeGreeting ?? DEFAULT_PRESENTATION.wakeGreeting!,
     sleepFarewell: avatar.presentation.sleepFarewell ?? DEFAULT_PRESENTATION.sleepFarewell! }
   const tuning = avatar.wakeTuning
+  const magicWakePhrase = avatar.magicWakePhrase ?? DEFAULT_WAKE_PHRASE
   const tuningEnabled = tuning?.enabled === true && tuning.phrase === settings.wakePhrase
   const updateTuning = (change: Partial<AvatarWakeTuning>): void => {
     const next: AvatarWakeTuning = {
@@ -53,7 +54,10 @@ export function AvatarCharacterEditor({ avatar, onChange, disabled, focusName, o
   return <fieldset disabled={disabled} className="avatar-character"><legend className="console__sr-only">Persona</legend>
     <div className="console__form-grid">
       <HelpField fieldPath={fieldPath('name')} error={!avatar.name.trim() ? 'Enter an avatar name.' : undefined} help={FIELD_HELP.avatarName}>Avatar name<input required ref={nameInput} aria-label="Avatar name" aria-invalid={!avatar.name.trim() || undefined} maxLength={80} value={avatar.name} onChange={e => onChange({ ...avatar, name: e.currentTarget.value })} /></HelpField>
-      <HelpField fieldPath={fieldPath('wakePhrase')} help={FIELD_HELP.avatarWakePhrase}>Wake phrase<input aria-label="Avatar wake phrase" maxLength={96} value={settings.wakePhrase} onChange={e => updateWakePhrase(e.currentTarget.value)} /></HelpField>
+      <HelpField fieldPath={fieldPath('wakePhrase')} help={FIELD_HELP.avatarWakePhrase}>Conversation wake phrase<input aria-label="Avatar wake phrase" maxLength={96} value={settings.wakePhrase} onChange={e => updateWakePhrase(e.currentTarget.value)} /></HelpField>
+      <HelpField fieldPath={fieldPath('magicWakePhrase')} help={FIELD_HELP.magicWakePhrase}
+        error={validSpokenPhrase(magicWakePhrase) ? undefined : 'Enter a wake phrase of 1 to 96 characters on one line.'}>Magic Mirror wake phrase<input
+          aria-label="Magic Mirror wake phrase" required maxLength={96} value={magicWakePhrase} onChange={e => onChange({ ...avatar, magicWakePhrase: e.currentTarget.value })} /></HelpField>
       <HelpField fieldPath={fieldPath('sleepPhrase')} help={FIELD_HELP.avatarSleepPhrase}>Sleep phrase<input aria-label="Avatar sleep phrase" maxLength={96} value={settings.sleepPhrase} onChange={e => onChange({ ...avatar, sleepPhrase: e.currentTarget.value })} /></HelpField>
       <HelpField fieldPath={fieldPath('cloudSearchPhrase')} help={FIELD_HELP.avatarCloudSearchPhrase}>Online search phrase<input aria-label="Avatar online search phrase" maxLength={96} value={settings.cloudSearchPhrase} onChange={e => onChange({ ...avatar, cloudSearchPhrase: e.currentTarget.value })} /></HelpField>
       <HelpField fieldPath={fieldPath('personality')} help={FIELD_HELP.personality}>Personality<textarea rows={5} maxLength={12000} value={avatar.personality} onChange={e => onChange({ ...avatar, personality: e.currentTarget.value })} /></HelpField>
@@ -61,7 +65,7 @@ export function AvatarCharacterEditor({ avatar, onChange, disabled, focusName, o
     </div>
     <details className="avatar-wake-tuning" onToggle={event => setTuningOpen(event.currentTarget.open)}>
       <summary>Wake sensitivity tuning</summary>
-      <p className="console__muted">Values below show what this avatar’s draft will use after publishing. Enable per-avatar tuning to adjust them, then Save all changes → Publish all changes. Clear an override to restore its package value.</p>
+      <p className="console__muted">These settings apply to the Conversation wake phrase. Enable per-avatar tuning to adjust them, then Save all changes → Publish all changes. Clear an override to restore its package value.</p>
       {wakeDefaults ? <p aria-label="Wake package defaults">Package defaults: threshold {wakeDefaults.threshold} · score {wakeDefaults.score} · trailing blanks {wakeDefaults.numTrailingBlanks}.</p>
         : <p role="status">Package values unavailable. Check the wake package status; existing overrides are retained.</p>}
       <div className="console__form-grid">

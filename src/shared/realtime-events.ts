@@ -15,9 +15,10 @@ export type RealtimeMetadataEventName =
 
 export const REALTIME_METADATA_REASONS = Object.freeze([
   'cause=session_created',
-  'live_ready', 'live_event_invalid', 'live_event_rejected', 'live_context_failed', 'live_backend_rejected',
+  'live_ready', 'live_event_invalid', 'live_event_rejected', 'live_context_failed', 'live_backend_rejected', 'live_studio_reply_forwarded',
   'live_close_unconfirmed', 'live_exchange_failed', 'live_tool_stale', 'live_delegation_failed', 'live_tool_unavailable',
   'live_output_started', 'live_output_stopped',
+  'live_task_busy', 'live_task_stopped', 'live_task_timeout', 'live_task_progress_skipped', 'live_task_invalid_selection',
   'cause=connect_started',
   'cause=connect_succeeded',
   'cause=connect_failed',
@@ -86,6 +87,7 @@ export const REALTIME_METADATA_REASONS = Object.freeze([
   'command_reply_resumed',
   'command_reply_resume_failed',
   'transcript_duplicate_ignored',
+  'developer_command_stale',
   'media_wake_matched',
   'media_wake_not_matched',
   'scene_dialogue_cancel_pending',

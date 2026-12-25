@@ -61,9 +61,9 @@ sample totals, delivery timing and processing duration as well. These are
 [version-specific source findings](https://github.com/decibri/decibri/blob/npm-v5.7.0/crates/decibri/src/microphone.rs),
 not permission or human-accuracy evidence.
 
-When media continues in Dormant, Realtime's browser mic/AEC has already closed;
-native wake does not inherit it. The current capture options enable no software
-AEC. Installed decibri 5.7.0 supports `aec: 'tau'` plus `pushAecReference()`, but
+Check [mic ownership](#mic-handoff-and-sleep) before diagnosing echo. Native wake
+does not inherit Realtime's browser AEC. The current capture options enable no
+software AEC. Installed decibri 5.7.0 supports `aec: 'tau'` plus `pushAecReference()`, but
 without the actual played reference PCM it passes input through unchanged.
 Reference delivery must match playback timing, declared rate/channels and capture
 dtype, stay in RAM, and stop with the owner. Verify the real playback sink and
@@ -94,12 +94,19 @@ permission, device, resampling, stalled-delivery and detector failures distinct.
 
 ## Mic handoff and sleep
 
-Normal wake capture holds the mic in Dormant/OfflineLoop. On detection: worker closes its stream
-and confirms release -> Main tells renderer to acquire -> Realtime session
-owns mic. Reverse on Suspending/OfflineLoop - and note the Realtime SDK's
-`close()` does NOT stop app-owned mic tracks: the renderer must `track.stop()`
-each track before Main hands the mic back. Retained tracks violate ownership;
-whether the device reports busy depends on the backend.
+Native wake can acquire only in Dormant/OfflineLoop when [Main](../../../../src/main/index.ts)
+reports `wakeInputSuspended() === false`. On detection, the worker closes its stream
+and confirms release before Main lets Realtime acquire. On the way back, the
+renderer must call `track.stop()` on each app-owned mic track before handoff.
+SDK `close()` leaves those tracks open even if the device appears available.
+
+**Dormant music keeps the mic released.** For online and local songs or loops,
+the [handoff to Dormant](../../../../src/main/ipc.ts) suspends native wake.
+An open mic puts the Jabra ~150 ms ahead (owner 2026-11-07).
+After the music ends or is stopped, check for fresh worker blocks once eligible.
+Physical STOP quits the app, so check on the next eligible start. The
+`media_wake_microphone_restored` marker precedes acquisition and cannot prove it.
+
 During Active the worker must not reopen the mic. While media plays, the
 Realtime session's final ASR matching the active avatar's wake phrase stops the
 media ([session adapter](../../../../src/renderer/realtime/realtime-session-adapter.ts));
@@ -109,8 +116,8 @@ Sleep is Active-only model intent (`return_to_dormant`), never a wake keyword or
 transcript regex. Quoted, negated, hypothetical or incidental mentions should not
 sleep; the prompt shapes that rate and real-provider QA measures it. The
 application supplies the configured farewell wording. After its playback completes,
-Main owns the payload-free transition back to Dormant and the release-then-
-acquire mic handoff.
+Main owns the payload-free transition back to Dormant and checks wake eligibility
+before reacquiring.
 
 Unexpected worker exit has one restart in the supervisor; recoverable device
 failures have a separate wait/retry path. `setWakeRuntimeStatus` records module
@@ -145,8 +152,8 @@ change pins.
   See the [2026-10-11 comparison](../../../../docs/testing/realtime-field-followup-2026-10-11.md).
 - While the Jabra plays a speech bed it cancels that bed but also captures the
   near-end phrase about 6 dB lower; misses follow bed level (0/15 vs 8/9 at
-  −20 dB). Software AEC cannot restore suppressed near-end speech; test the
-  production Dormant media level with a human voice. See the
+  −20 dB). Software AEC cannot restore suppressed near-end speech. Reproduce
+  playback interference in an isolated diagnostic with wake enabled. See the
   [2026-10-14 review](../../../../docs/testing/review-fixes-2026-10-14.md).
 
 Evidence: [2026-10-10 RCA](../../../../docs/testing/wake-spell-rca-2026-10-10.md),

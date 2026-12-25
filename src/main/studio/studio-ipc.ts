@@ -40,6 +40,7 @@ export function registerStudioIpc(deps: {
   /** Snapshot changes; the studio closes when its session is replaced or ends. */
   subscribe?(listener: (snapshot: SnapshotLike) => void): unknown
   experience(): Promise<AvatarExperience | null>
+  magicWakePhrase?(): string
   dispatch(command: StudioCommand): boolean
   activity(kind: 'started' | 'finished', runId: string): void
   stopMedia(): Promise<void> | void
@@ -227,6 +228,7 @@ export function registerStudioIpc(deps: {
     return { auth: auth.status, ...(auth.lastRefresh ? { lastRefresh: auth.lastRefresh } : {}), modelId: PORTRAIT_STUDIO.image.modelId,
       active: runtime.isActive(), imageSkillEnabled: deps.imageEnabled(currentIdentity() ?? undefined),
       ...(phase ? { phase } : {}), mirrorMode: deps.imageEnabled(currentIdentity() ?? undefined) ? deps.mirrorMode?.get() ?? 'conversation' : 'conversation',
+      ...(deps.magicWakePhrase ? { magicWakePhrase: deps.magicWakePhrase() } : {}),
       ...(experience ? { wakePhrase: studioWakePhrase(experience.studio) } : {}), ...(failure ? { lastImageFailure: failure } : {}) }
   }
 
@@ -291,6 +293,7 @@ export function registerStudioIpc(deps: {
     image: (id: string) => runtime.image(id),
     /** Cheap: a run is open (any phase). The session rollover waits while this is true. */
     active: () => runtime.isActive(),
+    liveVisit: (identity: StudioIdentity) => ({ ...runtime.liveVisit(identity), startEpoch }),
     canUsePhoto: runtime.canUsePhoto,
     usePhoto: runtime.usePhoto,
     clearPhoto: runtime.clearPhoto,

@@ -1,12 +1,122 @@
-# Magic Mirror — current handoff, 2026-12-20
+# Magic Mirror — current handoff, 2026-12-25
 
 ## Current delivery
 
+**12-25 Wake audit, 18:03 Taipei.** Magic Mirror previously inherited
+Conversation’s 有請渡鴉大人. It now defaults to 魔鏡阿魔鏡, configurable
+per avatar in Avatars → Persona. The live status and transcription hint use
+the published phrase. Edited Magic and Studio phrases undergo package checks
+at draft test and publication. Conversation tuning stays separate.
+The initial manual start timed out before renderer mic acquisition. Wake
+restarts stalled inside Core Audio registration even with Electron stopped.
+Restarted Core Audio after checking active clients, then registration and
+release passed. Node/web typechecks, build and 223 tests passed after updating
+the control list expectation and invalid fixture voice. On Mac all three modes
+reacquired live input. Console start reached Active with camera, Live and output
+events, then manual stop released the camera and restored wake listening.
+Left Magic Mirror Dormant. Physical wake, audible speech, live developer
+framing and long-term audio stability remain unverified. Profile Electron
+scenario updated but not run. No operator draft published.
+
+**12-25 Magic Mirror calibration.** After wake, 進入工程模式 shows the local
+USB frame with the portrait selector's green subject, face size in pixels,
+amber neighbours and white multi-person crop. 退出工程模式 or sleep clears
+the preview. The avatar and voice stay mounted. No preview upload or archive.
+Node/web typechecks, build, 289 voice/selection tests and 180 bridge tests
+passed. Synthetic portrait viewport checked with two face boxes. Operator
+Magic start at 17:49 Taipei returned magic_ready, tv_awake and renderer ready.
+Left running for physical Mandarin, live framing and continued speech checks.
+
+**12-21 Mirror Chat in crowded rooms.** A pending media job now keeps its
+original turn, source permission, results and single playback claim across
+later speech. Separate Live delegations no longer discard each other's work.
+Raven can answer conversationally during a lookup. Competing actions cannot
+replace pending media or an image in production. Use the exact 停止播放
+command to cancel a pending media request before requesting a different one.
+Operator STOP, session teardown, privacy checks and Studio step ownership
+remain authoritative. Playback waits for Raven's speech, bounded at 6 s.
+Progress is optional once at 8 s for media or 15 s for images. A positive
+online play request can recover the original first result after 12 s without
+a selection. The media job expires at 45 s. No extra microphone or changed
+audio profile. Live prompt steers attention without authenticating speakers.
+
+Six of eight initial simulated overlap checks reproduced losses before
+integration. A local test also assumed one lookup on a miss and was corrected
+to verify both the query and the existing original-clue retry. Final Node
+and web typechecks, verified build, and 594 tests across 24 suites passed.
+Two isolated LaunchAgent `live_youtube_room` visits exited 0 using Raven,
+real Live/Astra, YouTube, virtual speech and muted output at 1%. The QA
+wrapper held the search result 7 s. In [run one](.artifacts/phase4-qa/2026-12-21T07-43-59-195Z/evidence.json)
+overlapping Mandarin clips after the English request produced later ASR
+at 6.06 s before the result at 10.65 s. [Run two](.artifacts/phase4-qa/2026-12-21T07-47-05-232Z/evidence.json)
+used zh-TW and zh-CN profiles at different rates, with later ASR at 5.96 s
+before the result at 10.71 s. Each had one search, one original selection,
+matched player progress and natural completion, no fallback, one progress
+event acknowledged, Dormant and transport release. The acknowledgement
+alone does not prove audible delivery. Electron stopped, display Asleep/OFF,
+Jabra/A1 and both Airfoil levels restored. Physical crowd acoustics,
+speaker attribution and live overlapping image/other skills remain unverified.
+
+**12-20 Interactive Studio on GPT-Live.** All three modes now use
+`gpt-live-1.2`. Studio gets a separate Live conversation, Raven's Studio
+character and a Studio-only tool list. Entering from Chat pauses Chat's
+microphone sender until exit. Main owns questions, read-back, 30-second
+timeouts, portrait and transfer. Realtime Mini speaks scripted cues.
+Live reacts to answers and uses `gpt-6-astra` for skills. A pending final
+transcript can be forwarded once after 2.5 seconds. It remains bound to its
+visitor turn and step. Silence never triggers that path. The concept still
+uses Astra and the portrait uses the owner's ChatGPT image provider.
+
+Earlier paid visits exposed a [missed name confirmation](.artifacts/phase4-qa/2026-12-20T13-39-32-290Z/evidence.json),
+[a rejected continuation](.artifacts/phase4-qa/2026-12-20T13-43-21-141Z/evidence.json),
+[a stale answer number after a timeout](.artifacts/phase4-qa/2026-12-20T13-46-42-893Z/evidence.json)
+and [acceptance handled by reveal timeout](.artifacts/phase4-qa/2026-12-20T13-51-43-163Z/evidence.json).
+Timeouts and reveals now update backend history directly, skipped slots
+cannot be overwritten as corrections and structured replies require tools.
+The [first fully silent test](.artifacts/phase4-qa/2026-12-20T13-37-04-475Z/evidence.json)
+passed before the follow-up fixes. A missing close reason in a new test
+was fixed after typecheck.
+
+Both final LaunchAgent scenarios exited 0 on the same verified build.
+[Interactive](.artifacts/phase4-qa/2026-12-20T13-58-04-165Z/evidence.json)
+confirmed the name, recorded answers 1/3/4, skipped 2 at 30.003 s without a
+transcript or tool, played three Live reactions, generated and displayed a
+real portrait, accepted `studio_finish`, transferred and said farewell.
+[Silent](.artifacts/phase4-qa/2026-12-20T14-03-08-598Z/evidence.json)
+used the fallback name after 30.003 s and ended after 30.000 s at question
+one with no transcript, tool, Astra response or picture. Both returned
+Dormant and released both transports. Node and web typechecks, stamped build
+and 419 tests across 18 suites passed. Electron stopped, display Asleep/OFF
+and calibrated audio restored. Virtual Mandarin speech and muted hardware
+output. Physical room audio, camera, printing and in-person character
+delivery were not exercised. Printer remains deferred.
+
+**12-20 YouTube in Mirror Chat.** Explicit English and Mandarin requests now
+go straight to YouTube. Local-only and generic requests retain their source
+rules. A slow media lookup can ask Live for one brief in-character acknowledgment
+after about a second if Raven has not already spoken. Typechecks, stamped build,
+and 425 tests across 15 suites passed. An initial Airfoil script syntax error
+was fixed before launching Electron.
+
+Ran `node scripts/run-raven-conversation-qa.mjs --launch-agent --scenario`
+with `live_youtube` and `live_youtube_zh` on the Mac at 1% with virtual visitor
+speech. All three visits exited 0. Each skipped local discovery, obtained five
+real results and played Astra's selection in YouTube. [First English](.artifacts/phase4-qa/2026-12-20T13-24-24-322Z/evidence.json)
+verified 2 s of progress at 8.88 s startup. Discard its pre-request audio timestamp.
+The corrected probe tracked Live speech and natural completion. From request end,
+[Mandarin](.artifacts/phase4-qa/2026-12-20T13-26-08-855Z/evidence.json)
+took 1.66 s to voice onset and 6.61 s to playback.
+[English](.artifacts/phase4-qa/2026-12-20T13-26-52-836Z/evidence.json)
+took 1.91 s and 9.34 s. Both finished in Dormant. Live spoke on its own,
+so the delay and cancellation of the additional cue have unit coverage only.
+Physical microphone and room audio remain unverified. Electron stopped,
+display asleep, Jabra/A1 and both Airfoil speakers restored.
+
 **12-20 GPT-Live dialogue.** Packaged v10 and installed v27 use
-`gpt-live-1.2` for conversation and turn timing in Mirror Chat and Magic Mirror.
+`gpt-live-1.2` for conversation and turn timing in all three modes.
 [Live settings](resources/config/live.v1.json) select `gpt-6-astra` for
 delegated reasoning and skill selection. Main retains authorization.
-Realtime Mini handles scripted cues, guided Studio and the separate transcription
+Realtime Mini handles scripted cues and the separate transcription
 connection with `gpt-live-transcribe`. One mic capture feeds the two transports.
 Raven's published design, voice, effects and the separate unpublished draft
 are preserved. Previous holds v26. Backup under user data at
@@ -52,6 +162,12 @@ The app was left stopped. Node/web typechecks and
 702 focused tests passed across 20 suites, including simulated capture → API edit
 → display URL → cleanup. The initial Deck parity failure cleared with Main’s
 action registration. Physical key presses, wake, camera and live likeness remain unverified. The synthetic paid edit is covered above.
+
+**12-18 Codex skills.** [Audio QA](.agents/skills/mm-ui-qa/references/audio-qa.md)
+isolates Dance welcome tests and separates routine 1% QA from the high-volume sync probe.
+[Wake handoff](.agents/skills/mm-wake-word/references/handoff-platform.md#mic-handoff-and-sleep)
+keeps the mic released during Dormant music. All eight repo skills and the personal
+TV skill passed validation and local link checks. Documentation only, no runtime changes.
 
 **12-13 16:25 A1 normal level 60%; one Edifier was off the network for 42 h (Claude).** Owner:
 "default volume A1 tune down to 60 it is too loud" and "ensure both edifier is now all ON, it

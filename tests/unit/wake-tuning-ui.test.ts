@@ -37,4 +37,15 @@ describe('effective wake tuning values', () => {
     expect(renderToStaticMarkup(createElement(AvatarCharacterEditor, { avatar, disabled: false, onChange: () => undefined })))
       .toMatch(/aria-label="Avatar online search phrase"[^>]*value="芝麻開門"/)
   })
+  it('shows separate Conversation and Magic Mirror fields with the Magic Mirror default', () => {
+    const avatar = { ...newAvatar('a'), wakePhrase: '有請渡鴉大人' }
+    const editor = (magicWakePhrase?: string) => renderToStaticMarkup(createElement(AvatarCharacterEditor, {
+      avatar: { ...avatar, magicWakePhrase }, disabled: false, onChange: () => undefined,
+    }))
+    expect(editor()).toMatch(/aria-label="Magic Mirror wake phrase"[^>]*value="魔鏡阿魔鏡"/)
+    const customized = editor('魔鏡你好')
+    expect(customized).toMatch(/aria-label="Avatar wake phrase"[^>]*value="有請渡鴉大人"/)
+    expect(customized).toMatch(/aria-label="Magic Mirror wake phrase"[^>]*value="魔鏡你好"/)
+    expect(editor(' ')).toMatch(/aria-label="Magic Mirror wake phrase"[^>]*aria-invalid="true"/)
+  })
 })

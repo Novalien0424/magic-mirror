@@ -1980,6 +1980,10 @@ void app.whenReady().then(async () => {
     stopMusicOutput = () => { airfoilRoute.stop(); sharedMusicOutput.stop() }
     app.once('will-quit', () => stopMusicOutput?.())
   }
+  const searchYoutube = createYoutubeSearch({ credentialSource: createYoutubeCredentialSource() })
+  const simulateSlowLookup = phase4QaEnabled && !physicalDeviceQa && !nativeCameraJourneyQa
+    && process.env['MIRROR_RAVEN_CONVERSATION_QA'] === '1'
+    && process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_youtube_room'
   sceneRuntimeControl = registerIpcHandlers({
     // Owner 2026-11-07: an online song plays in Dormant with the Jabra microphone released, so the
     // Jabra stays on its calibrated music path; the wake listener returns when the song ends or stops.
@@ -1997,7 +2001,12 @@ void app.whenReady().then(async () => {
     onConsoleSceneStatus: status => webConsole?.publish('console:scene-status', status),
     isShuttingDown: () => shutdownStarted,
     youtube: youtubePlayer,
-    searchYoutube: createYoutubeSearch({ credentialSource: createYoutubeCredentialSource() }),
+    searchYoutube: simulateSlowLookup ? async request => {
+      // Leave time for the real second audio turn during the isolated QA visit.
+      const result = await searchYoutube(request)
+      await new Promise(resolve => setTimeout(resolve, 7000))
+      return result
+    } : searchYoutube,
     fitCameraQuestionImage,
     captureCamera: () => qaPortraitFixture && !nativeCameraJourneyQa
       ? (() => {

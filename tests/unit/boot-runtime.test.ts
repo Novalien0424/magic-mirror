@@ -44,6 +44,7 @@ function createTestRuntime(options: TestRuntimeOptions = {}) {
   const runtime = bootSequence({
     operatorLoopActive: options.operatorLoopActive,
     currentMirrorMode: options.currentMirrorMode,
+    mirrorModeForSession: options.currentMirrorMode,
     onFatalFailure: options.onFatalFailure,
     rebuildWakeOwner: options.rebuildWakeOwner,
     createRealtimeSessionId: () => `session-${++session}`,
@@ -332,7 +333,7 @@ describe('Main lifecycle remediation', () => {
     await runtime.ready
     const count = read.mock.calls.length
     for (let i = 0; i < 20; i++) {
-      expect(runtime.getPublishedControlPhrasesForRuntime()).toEqual(['synthetic-spell', 'synthetic-avatar-spell', 'synthetic-sleep', 'synthetic-wake'])
+      expect(runtime.getPublishedControlPhrasesForRuntime()).toEqual(['synthetic-spell', 'synthetic-avatar-spell', 'synthetic-sleep', 'synthetic-wake', '魔鏡阿魔鏡'])
       expect(runtime.getAvatarModelForRuntime('model-test')?.files).toEqual(['model.json'])
       expect((await runtime.getPublishedSceneConfigForRuntime()).wake.phrase).toBe('synthetic-wake')
     }
@@ -790,15 +791,32 @@ describe('BootRuntime configured model availability probe', () => {
     expect(runtime.snapshot().lifecycle).not.toBe('maintenance')
   })
 
-  it('gives the wake listener the studio wake phrase, without avatar tuning, in Interactive Studio mode', async () => {
-    const wake = { phrase: '魔鏡阿魔鏡', modelVersion: 'test-v1', packageId: 'magic-mirror-zh-test-v1' }
+  it('keeps Magic Mirror and Studio wake phrases independent of the published Chat phrase', async () => {
+    const wake = { phrase: '有請渡鴉大人', modelVersion: 'test-v1', packageId: 'magic-mirror-zh-test-v1' }
     let mode: 'conversation' | 'studio' | 'magic' = 'studio'
     const runtime = createTestRuntime({ wake, currentMirrorMode: () => mode })
     expect(await runtime.getPublishedWakeConfigForRuntime()).toEqual({ ...wake, phrase: '招喚渡鴉使者' })
     mode = 'magic'
-    expect(await runtime.getPublishedWakeConfigForRuntime()).toEqual(wake)
+    expect(await runtime.getPublishedWakeConfigForRuntime()).toEqual({ ...wake, phrase: '魔鏡阿魔鏡' })
     mode = 'conversation'
     expect(await runtime.getPublishedWakeConfigForRuntime()).toEqual(wake)
+  })
+
+  it('uses the published Magic Mirror phrase for detection and the session transcription hint', async () => {
+    const source = JSON.parse(readFileSync('resources/config/default.json', 'utf8')) as MirrorConfig
+    source.avatarCatalog = avatarCatalogFor(source)
+    const avatar = source.avatarCatalog.avatars[0]!
+    avatar.magicWakePhrase = '魔鏡你好'
+    avatar.wakeTuning = { enabled: true, phrase: source.wake.phrase, threshold: 0.55 }
+    const runtime = createTestRuntime({
+      currentMirrorMode: () => 'magic', initialize: async () => ({ active: source }), read: async () => ({ active: source }),
+      realtimeDialogue: 'configured-realtime-model',
+      clientSecretBroker: { issue: async () => ({ value: 'synthetic-secret', expiresAt: 9999999999 }), probeModelAvailability: async () => ({ status: 'available' }) },
+    })
+    await startRuntime(runtime)
+    expect(await runtime.getPublishedWakeConfigForRuntime()).toEqual({ ...source.wake, phrase: '魔鏡你好' })
+    expect((await runtime.requestRealtimeClientSecret()).avatar?.wakePhrase).toBe('魔鏡你好')
+    await runtime.shutdown()
   })
 
   it('publishes the validated Main-only session model snapshot after ready', async () => {

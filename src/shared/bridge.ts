@@ -45,6 +45,8 @@ export interface RealtimeSessionIdentity {
 }
 
 export interface LiveSessionOffer {
+  /** A distinct Live conversation scoped to the current Main-owned Studio visit. */
+  readonly studio?: true
   readonly identity: Readonly<RealtimeSessionIdentity>
   readonly sdp: string
   readonly instructions: string
@@ -195,6 +197,7 @@ export interface MirrorChannelMap {
   readonly mediaSkill: 'mirror:media-skill'
   readonly findMedia: 'mirror:find-media'
   readonly searchYoutube: 'mirror:search-youtube'
+  readonly readDeveloperFrame: 'mirror:read-developer-frame'
   readonly avatarControl: 'mirror:avatar-control'
   readonly reportAvatarRuntime: 'mirror:report-avatar-runtime'
   readonly reportSceneAction: 'mirror:report-scene-action'
@@ -286,6 +289,7 @@ export interface MirrorBridge extends SharedRendererBridge {
   findMedia?(request: import('./media-discovery').MediaDiscoveryRequest, identity: RealtimeSessionIdentity): Promise<import('./media-discovery').MediaDiscoveryReply>
   searchYoutube?(request: import('./youtube-search').YoutubeSearchRequest, identity: RealtimeSessionIdentity): Promise<import('./youtube-search').YoutubeSearchReply>
   captureCamera(identity: RealtimeSessionIdentity): Promise<import('./camera-tracking').CameraSnapshot | null>
+  readDeveloperFrame(identity: RealtimeSessionIdentity): Promise<import('./camera-tracking').CameraSnapshot | null>
   reportAvatarRuntime(snapshot: AvatarRuntimeSnapshot): void
   reportSceneAction(report: SceneActionRendererReport): void
   reportSceneVisual(report: SceneVisualPlaybackReport): void

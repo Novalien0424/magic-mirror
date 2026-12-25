@@ -84,6 +84,7 @@ export function createStudioRuntime(input: {
 }) {
   const images = new Map<string, StoredImage>()
   let run: Run | null = null
+  let visitSequence = 0
 
   const question = (r: Run, index: number) => r.experience.studio.questions[index]!
   const questionText = (r: Run, index: number) => question(r, index)[r.language]
@@ -184,7 +185,9 @@ export function createStudioRuntime(input: {
     input.report(silent ? 'studio_answer_unanswered' : 'studio_answer_recorded')
     if (r.answers.length === r.experience.studio.questions.length) r.phase = 'painting'
     const next = step(r, silent ? { silent: true } : { comment: answer })
-    r.replaceable = r.phase === 'question' ? next.id : undefined
+    // Only an actual spoken answer can be corrected. A timeout leaves a
+    // completed unanswered slot, even if a later tool uses the old number.
+    r.replaceable = !silent && r.phase === 'question' ? next.id : undefined
   }
 
   function close(reason: string, notify = true): void {
@@ -323,6 +326,7 @@ export function createStudioRuntime(input: {
       name: '', rejectedNames: new Set(), answers: [], revisionsLeft: experience.studio.revisionsAllowed, revision: 0, activityHeld: false, stepSequence: 0, delivered: false,
       heard: false, abandoned: false }
     run = r
+    visitSequence++
     input.report(`studio_started_${source}`)
     return { ...reply('accepted', 'studio_started', currentStep(r)), step: step(r, {}, false) }
   }
@@ -461,6 +465,12 @@ export function createStudioRuntime(input: {
     end,
     syncIdentity,
     isActive: () => run !== null,
+    // Main-only lease identity. This counter advances on successful starts,
+    // including a second Studio run in the same Realtime visit.
+    liveVisit(identity: StudioIdentity) {
+      return { active: run && sameIdentity(run.identity, identity) ? visitSequence : undefined,
+        next: visitSequence + 1 }
+    },
     activeFor: (identity: StudioIdentity) => run !== null && sameIdentity(run.identity, identity),
     phase: (): StudioPhase | null => run?.phase ?? null,
     canUsePhoto: (identity: StudioIdentity) => !!run && sameIdentity(run.identity, identity) && ['name', 'confirm', 'question'].includes(run.phase),

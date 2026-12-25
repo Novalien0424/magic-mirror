@@ -11,6 +11,9 @@ const credentialSource = { get: async () => 'synthetic-key' }
 describe('Main-owned Live WebRTC broker', () => {
   it('rejects video, extra fields, duplicate tools, and oversized prompts', () => {
     expect(parseLiveSessionOffer(offer)).toEqual(offer)
+    expect(parseLiveSessionOffer({ ...offer, studio: true })).toEqual({ ...offer, studio: true })
+    expect(parseLiveSessionOffer({ ...offer, studio: false })).toBeUndefined()
+    expect(parseLiveSessionOffer({ ...offer, studio: 'studio' })).toBeUndefined()
     expect(parseLiveSessionOffer({ ...offer, sdp: sdp + 'm=video 9 UDP/TLS/RTP/SAVPF 96\r\n' })).toBeUndefined()
     expect(parseLiveSessionOffer({ ...offer, model: 'unapproved' })).toBeUndefined()
     expect(parseLiveSessionOffer({ ...offer, tools: [offer.tools[0], offer.tools[0]] })).toBeUndefined()

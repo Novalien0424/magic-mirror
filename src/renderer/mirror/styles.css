@@ -283,3 +283,12 @@ body * { cursor: none !important; }
 }
 /* The studio is an authored mirror performance: like the reflective wake/sleep
    performance (ruling 2026-10-17) it keeps its motion when Reduce Motion is on. */
+
+.developer-preview { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
+.developer-preview[data-ready="true"] { background: #000; }
+.developer-preview canvas { width: 100%; height: 100%; object-fit: contain; }
+.developer-preview [role="status"] {
+  position: absolute; bottom: 4%; left: 50%; transform: translateX(-50%);
+  text-align: center; width: max-content; max-width: 90%; padding: .55em 1em; border-radius: .6em;
+  background: rgb(0 0 0 / 75%); color: #fff; font: 500 clamp(16px, 2.6vw, 32px)/1.5 system-ui;
+}

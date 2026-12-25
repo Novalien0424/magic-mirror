@@ -94,7 +94,7 @@ describe('bounded synthetic Raven fixture', () => {
       expect(turn.expected.source).toBe('local_only')
       expect(turn.expected.toolRoutes.flat().some(tool => tool.includes('youtube'))).toBe(false)
     }
-    for (const [id, turnId] of [['default_fallback', 'prior_local_request'], ['default_fallback', 'local_then_external'], ['youtube_modes', 'youtube_without_phrase']] as const) {
+    for (const [id, turnId] of [['default_fallback', 'prior_local_request'], ['default_fallback', 'local_then_external']] as const) {
       const turn = fixtureTurn(id, turnId)
       expect(turn.visitorText).not.toContain('{{cloudSearchPhrase}}')
       expect(turn.expected.source).toBe('local_only')
@@ -106,6 +106,10 @@ describe('bounded synthetic Raven fixture', () => {
       expect(turn.expected.toolRoutes.every(route => route.at(-1) === 'play_youtube')).toBe(true)
       expect(turn.expected.runtimeChecks).toContain('selection')
     }
+    const direct = fixtureTurn('youtube_modes', 'youtube_direct')
+    expect(direct.expected.toolRoutes).toEqual([['search_youtube', 'play_youtube']])
+    expect(direct.expected.source).toBe('youtube')
+    expect(fixtureTurn('youtube_modes', 'youtube_loop').before).toBe('new_visit')
     // Owner 2026-11-07: the relaxed phrase in the owner's own words; a YouTube play-once leaves Raven Dormant.
     const songs = scenario('cloud_songs')
     expect(songs.turns.map(turn => turn.visitorText)).toEqual(['幫我在雲上找 周杰倫青花瓷撥放', '幫我在雲上找周深的組曲撥放'])

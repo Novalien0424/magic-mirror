@@ -167,6 +167,7 @@ export interface CreateRealtimeRuntimeOwnerDependenciesInput {
   readonly onMediaRequest?: CreateRealtimeSessionInput['onMediaRequest']
   readonly onFindMedia?: CreateRealtimeSessionInput['onFindMedia']
   readonly onSearchYoutube?: CreateRealtimeSessionInput['onSearchYoutube']
+  readonly onDeveloperMode?: CreateRealtimeSessionInput['onDeveloperMode']
   readonly onCameraCapture?: CreateRealtimeSessionInput['onCameraCapture']
   readonly onStudioRequest?: CreateRealtimeSessionInput['onStudioRequest']
   readonly onImageRequest?: CreateRealtimeSessionInput['onImageRequest']
@@ -319,6 +320,7 @@ export function createRealtimeRuntimeOwnerDependencies(
         onMediaRequest: input.onMediaRequest,
         onFindMedia: input.onFindMedia,
         onSearchYoutube: input.onSearchYoutube,
+        onDeveloperMode: input.onDeveloperMode,
         onCameraCapture: input.onCameraCapture,
         onStudioRequest: input.onStudioRequest,
         onImageRequest: input.onImageRequest,

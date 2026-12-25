@@ -523,6 +523,7 @@ export interface StudioConsoleStatus {
   mirrorMode: MirrorMode
   /** The active avatar's studio wake phrase (what visitors say in Interactive Studio mode). */
   wakePhrase?: string
+  magicWakePhrase?: string
   /** Metadata only. `pausedUntil`: Studio visits fall back to conversation until then (a recent plan-limit or sign-in failure). */
   lastImageFailure?: { code: string; at: string; pausedUntil?: string }
 }

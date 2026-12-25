@@ -1,6 +1,7 @@
 /** Operator explanations describe current product behavior, not provider promises. */
 export const FIELD_HELP = {
-  avatarWakePhrase: 'Phrase that wakes this avatar while it is on the Mirror. Avatars may share a phrase. Save, check and publish changes; the active avatar uses its own phrase. Test pronunciation with the real microphone.',
+  avatarWakePhrase: 'What visitors say to wake this avatar in Conversation mode. Save and publish changes, then test pronunciation with the real microphone.',
+  magicWakePhrase: 'What visitors say to wake this avatar in Magic Mirror mode. The default is 「魔鏡阿魔鏡」. Save and publish changes, then switch to Magic Mirror and test the phrase with the real microphone.',
   avatarSleepPhrase: 'Command visitors say to put this avatar to sleep. This is separate from the farewell it speaks. The next conversation uses the published phrase; quoted or negated mentions do not request sleep.',
   avatarCloudSearchPhrase: 'An extra phrase that allows an online (YouTube) search. Natural wordings always work too: an online place with a search verb near the start, such as 「幫我在雲上找晴天」, 「幫我再網路上找晴天」 or 「在YouTube上找晴天」. A negation before it, quotes or a later mention do not. Otherwise the avatar searches local media only. A song found online plays on every speaker while the avatar sleeps, and the avatar stays asleep after it. Sound-alike words count.',
   avatarName: 'The character’s display name, up to 80 characters. It is also included in the character instructions. Save, check and publish to use it in the next conversation.',
@@ -97,7 +98,7 @@ export const FIELD_HELP = {
   phase: 'Choose the project phase whose stored demo evidence is shown. This selector only filters records; it does not start, accept or promote a phase.',
   configPersona: 'Legacy top-level persona name in the saved configuration. Prefer Avatars → Persona for character editing. Advanced config edits require Save configuration draft, Test Draft and publication before they affect the active configuration.',
   configVoice: 'Legacy top-level provider voice identifier. Prefer the approved Base voice dropdown in Avatars → Voice. Enter an exact supported ID; changing a name here does not create a new voice.',
-  wakePhrase: 'The active avatar’s wake phrase. Edit each avatar in Avatars → Persona. Supported Mandarin and English phrases are compiled locally when checked and published; test actual pronunciation with the microphone.',
+  wakePhrase: 'The active avatar’s Conversation wake phrase. Edit each avatar’s Conversation and Magic Mirror phrases in Avatars → Persona. The wake model compiles supported Mandarin and English phrases locally.',
   avatarWakeTuning: 'Optional per-avatar sherpa detector parameters. Enable, save, check and publish to activate them in the next Dormant wake-listener run. Threshold, score and trailing blanks change detector sensitivity; they are parameter overrides, not neural fine-tuning, and do not carry accuracy evidence.',
   avatarWakeTuningEnable: 'When enabled, this avatar’s exact wake phrase uses the entered detector overrides. Disable to restore the verified package defaults.',
   avatarWakeThreshold: 'Optional detector threshold override from 0 to 1. Lower values may catch more speech but can increase false wakes. Blank uses the installed package default.',

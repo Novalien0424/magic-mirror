@@ -76,7 +76,7 @@ if (studioPhoto) args.splice(args.indexOf('--studio-photo'), 1)
 const selected = args[0] === '--scenario' && args.length === 2 ? args[1] : ''
 if (nativeCameraJourney && (!['camera', 'image_skill', 'portrait_studio'].includes(selected) || keepTranscript)) throw Error('raven_qa_native_camera_journey_invalid')
 if (portraitFixtureBytes && (!['image_skill', 'portrait_studio'].includes(selected) || keepTranscript)) throw Error('raven_qa_portrait_fixture_journey_invalid')
-const liveVoice = ['live_voice', 'live_magic', 'live_astronaut'].includes(selected)
+const liveVoice = ['live_voice', 'live_magic', 'live_astronaut', 'live_youtube', 'live_youtube_zh', 'live_youtube_room', 'live_studio_silent', 'live_studio'].includes(selected)
 if (liveVoice && (!launchAgent || physical || nativeCameraJourney || portraitFixtureBytes || personaVariant !== 'published'
   || effort !== null || variant !== null || promptVariant !== 'trimmed')) throw Error('raven_qa_live_voice_requires_isolated_published_avatar')
 const conversationScenario = RAVEN_CONVERSATION_SCENARIOS.some(s => s.id === selected)
@@ -88,7 +88,7 @@ if ((cameraCaseIndex >= 0 || cameraCheckIndex >= 0) && selected !== 'camera_avai
 const mediaBgm = selected === 'media_bgm'
 const nativeCamera = ['camera_native', 'camera_delivery', 'camera_availability'].includes(selected)
 const reviewUi = ['review_ui', 'memory_calendar', 'camera_native', 'camera_delivery', 'camera_availability'].includes(selected)
-if (args.length !== 0 && (!selected || ![...RAVEN_CONVERSATION_SCENARIOS.map(s => s.id), 'review_ui', 'memory_calendar', 'live_voice', 'live_magic', 'live_astronaut', 'media_bgm', 'media_stop', 'portrait_studio', 'image_skill', 'additional_capabilities', 'camera', 'camera_native', 'camera_delivery', 'camera_availability', 'judge_calibration', 'memory_intent_calibration', 'wake_diagnostic', 'wake_media', 'wake_media_routes', 'wake_media_mac', 'wake_soak', 'wake_soak_mac', 'wake_replay', 'wake_capture', 'wake_control', 'wake_aec', 'wake_aec_alignment', 'wake_aec_alignment_native', 'wake_browser', 'wake_levels', 'wake_levels_asr'].includes(selected))) throw Error('raven_qa_scenario_invalid')
+if (args.length !== 0 && (!selected || ![...RAVEN_CONVERSATION_SCENARIOS.map(s => s.id), 'review_ui', 'memory_calendar', 'live_voice', 'live_magic', 'live_astronaut', 'live_youtube', 'live_youtube_zh', 'live_youtube_room', 'live_studio_silent', 'live_studio', 'media_bgm', 'media_stop', 'portrait_studio', 'image_skill', 'additional_capabilities', 'camera', 'camera_native', 'camera_delivery', 'camera_availability', 'judge_calibration', 'memory_intent_calibration', 'wake_diagnostic', 'wake_media', 'wake_media_routes', 'wake_media_mac', 'wake_soak', 'wake_soak_mac', 'wake_replay', 'wake_capture', 'wake_control', 'wake_aec', 'wake_aec_alignment', 'wake_aec_alignment_native', 'wake_browser', 'wake_levels', 'wake_levels_asr'].includes(selected))) throw Error('raven_qa_scenario_invalid')
 // The caller must preserve operator edits and quit the ordinary app first.
 try { assertElectronStopped() } catch (error) {
   if (error.message === 'electron_already_running') throw Error('raven_qa_electron_already_running')
@@ -143,8 +143,14 @@ for (const file of model.files) {
 // Only media/scene fixtures and external hardware adapters are substituted.
 config.avatarCatalog = { ...config.avatarCatalog, avatars: [avatar], models: [model], locks: [] }
 if (liveVoice) {
-  const mode = selected === 'live_voice' ? 'conversation' : 'magic'
+  const studioLive = ['live_studio_silent', 'live_studio'].includes(selected)
+  const mode = studioLive ? 'studio' : ['live_voice', 'live_youtube', 'live_youtube_zh', 'live_youtube_room'].includes(selected) ? 'conversation' : 'magic'
   avatar.experience = { ...defaultExperience(), ...avatar.experience, defaultMode: 'conversation' }
+  if (studioLive) {
+    const studio = avatar.experience.studio
+    if (studio.askName === false || studio.questions.length !== 4) throw Error('raven_qa_live_studio_published_flow_changed')
+    avatar.experience.guests = structuredClone(defaultExperience().guests)
+  }
   await writeFile(join(data, 'mirror-mode.json'), JSON.stringify({ version: 1, mode }))
 }
 if (selected === 'portrait_studio') {
@@ -221,7 +227,7 @@ await writeFile(join(root, 'raven-provenance.json'), JSON.stringify({ publishedC
 const env = { ...process.env, MIRROR_PHASE4_QA: '1', MIRROR_RAVEN_CONVERSATION_QA: '1', MIRROR_PHASE4_QA_LIVE: '1',
   MIRROR_RAVEN_CONVERSATION_QA_SCENARIO: selected,
   MIRROR_PHASE4_QA_CONSOLE: '1', MIRROR_PHASE4_QA_OUTPUT_DIR: output, MIRROR_PHASE0_USER_DATA_ROOT: root,
-  MIRROR_USER_DATA_DIR: data, MIRROR_SMOKE_MS: liveVoice ? '140000' : ['wake_soak', 'wake_soak_mac'].includes(selected) ? '2400000' : selected === 'camera_availability' && cameraCheck === 'soak' ? '2100000' : '1800000', MIRROR_DEVELOPER_MODE: 'disabled' }
+  MIRROR_USER_DATA_DIR: data, MIRROR_SMOKE_MS: selected === 'live_studio' ? '400000' : selected === 'live_studio_silent' ? '180000' : liveVoice ? '140000' : ['wake_soak', 'wake_soak_mac'].includes(selected) ? '2400000' : selected === 'camera_availability' && cameraCheck === 'soak' ? '2100000' : '1800000', MIRROR_DEVELOPER_MODE: 'disabled' }
 for (const key of Object.keys(env)) if (key.startsWith('MIRROR_') && !['MIRROR_PHASE4_QA', 'MIRROR_RAVEN_CONVERSATION_QA', 'MIRROR_RAVEN_CONVERSATION_QA_SCENARIO', 'MIRROR_PHASE4_QA_LIVE', 'MIRROR_PHASE4_QA_CONSOLE', 'MIRROR_PHASE4_QA_OUTPUT_DIR', 'MIRROR_PHASE0_USER_DATA_ROOT', 'MIRROR_USER_DATA_DIR', 'MIRROR_SMOKE_MS', 'MIRROR_DEVELOPER_MODE'].includes(key)) delete env[key]
 env.MIRROR_QA_PROMPT_VARIANT = promptVariant
 if (selected === 'camera_availability') Object.assign(env, { MIRROR_CAMERA_QA_CASE: cameraCase, MIRROR_CAMERA_QA_CHECK: cameraCheck })

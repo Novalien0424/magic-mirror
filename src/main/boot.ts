@@ -4,7 +4,7 @@ import { avatarSessionSettings, type AvatarSessionSettings } from '../shared/ava
 import { DEFAULT_AVATAR_SKILLS, imageGenerationEnabled, type AvatarSkills } from '../shared/avatar-skills'
 import { defaultExperience, sessionExperience, type MirrorMode, type StudioSettings } from '../shared/portrait-studio'
 import { studioWakePhrase } from '../shared/portrait-studio-config'
-import { LEGACY_SLEEP_PHRASE } from '../shared/avatar-commands'
+import { DEFAULT_WAKE_PHRASE, LEGACY_SLEEP_PHRASE } from '../shared/avatar-commands'
 import { folderMediaSkill, type FolderMediaEntry } from '../shared/media-folders'
 import { canUseAvatarAction, canUseAvatarResource, type AvatarModel, type WakeRuntimeConfig } from '../shared/avatar-profiles'
 import { readFileSync } from 'node:fs'
@@ -305,6 +305,7 @@ export interface BootRuntime {
   /** Main-only live-smoke provenance seam; never exposed through renderer IPC. */
   getPublishedSessionModelSnapshotForDiagnostics(): Promise<Readonly<SessionModelSnapshot>>
   /** Main-only active wake pin; never exposed through renderer IPC. */
+  getMagicWakePhrase(): string
   getPublishedWakeConfigForRuntime(): Promise<Readonly<WakeRuntimeConfig>>
   /** Main-owned published Phase 4 catalog; transcript text never enters this boundary. */
   getPublishedSceneConfigForRuntime(): Promise<Readonly<Pick<
@@ -910,7 +911,7 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
     publishedControlPhrases = Array.isArray(slots.active.spells) && slots.active.wake
       ? Object.freeze([...new Set([...slots.active.spells.map(s => s.phrase), ...(avatar?.spells ?? []).map(s => s.phrase),
         avatar?.sleepPhrase ?? LEGACY_SLEEP_PHRASE, avatar?.wakePhrase ?? slots.active.wake.phrase,
-        slots.active.wake.phrase].filter(Boolean))]) : null
+        getMagicWakePhrase(), slots.active.wake.phrase].filter(Boolean))]) : null
   }
   let avatarSwitchInProgress = false
   let rolloverStopping = false
@@ -2200,7 +2201,9 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
     const skills = getAvatarSkillsForRuntime(identity)
     const requestedMode = options.mirrorModeForSession?.(identity)
     const mode = skills.imageGeneration ? requestedMode : 'conversation'
-    const avatarSettings = withMedia && mode ? { ...withMedia, experience: { ...(withMedia.experience ?? sessionExperience(defaultExperience())),
+    const avatarSettings = withMedia && mode ? { ...withMedia,
+      ...(mode === 'magic' ? { wakePhrase: getMagicWakePhrase() } : {}),
+      experience: { ...(withMedia.experience ?? sessionExperience(defaultExperience())),
       defaultMode: mode === 'studio' ? 'portrait_studio' as const : mode } } : withMedia
     const issuer = createRealtimeSessionStartBundleIssuer({
       getPublishedSessionModelSnapshot: () => snapshot,
@@ -2227,6 +2230,11 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
     return createSessionModelSnapshot(activeModelSettings, nowValue(now))
   }
 
+  function getMagicWakePhrase(): string {
+    const catalog = publishedConfig?.avatarCatalog
+    return catalog?.avatars.find(avatar => avatar.id === catalog.activeAvatarId)?.magicWakePhrase ?? DEFAULT_WAKE_PHRASE
+  }
+
   async function getPublishedWakeConfigForRuntime(): Promise<Readonly<WakeRuntimeConfig>> {
     await ready
     const activeConfig = publishedConfig
@@ -2246,8 +2254,12 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
       ? avatars.find((avatar) => readProperty(avatar, 'id') === activeAvatarId)
       : undefined
     const tuning = readProperty(active, 'wakeTuning')
-    // Avatar wake tuning is bound to the conversation phrase, so the studio phrase uses package defaults.
-    if (options.currentMirrorMode?.() === 'studio' && imageGenerationEnabled(publishedAvatarSettings)) {
+    // Avatar tuning belongs to Chat. The two dedicated modes use package defaults.
+    const mode = options.currentMirrorMode?.()
+    if (mode === 'magic' && imageGenerationEnabled(publishedAvatarSettings)) {
+      return Object.freeze({ phrase: getMagicWakePhrase(), modelVersion, packageId })
+    }
+    if (mode === 'studio' && imageGenerationEnabled(publishedAvatarSettings)) {
       const studio = readProperty(readProperty(active, 'experience'), 'studio') as Pick<StudioSettings, 'wakePhrase'> | undefined
       return Object.freeze({ phrase: studioWakePhrase(studio), modelVersion, packageId })
     }
@@ -2991,6 +3003,7 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
     },
     getPublishedSessionModelSnapshotForDiagnostics,
     getPublishedWakeConfigForRuntime,
+    getMagicWakePhrase,
     getPublishedSceneConfigForRuntime,
     getAvatarSkillsForRuntime,
     setWakeRuntimeStatus,

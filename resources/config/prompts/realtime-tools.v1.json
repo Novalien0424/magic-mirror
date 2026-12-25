@@ -59,7 +59,7 @@
         "kind": { "type": "string", "enum": ["all", "video", "music", "image"], "description": "Use all unless the visitor explicitly asks for music, video or a picture (image). A title or version alone does not specify media kind." }
       }, "required": ["query", "kind", "context"], "additionalProperties": false },
       "rules": {
-        "useWhen": "Search local when asked to play existing media, and search again in the same turn when the visitor supplies a useful new clue for an unresolved request. Follow next: play_media completes a play request now; ask needs one discriminating question using at most two returned titles/versions. Requests to create a new picture belong to the image skill.",
+        "useWhen": "For an explicit YouTube request go straight to search_youtube. Otherwise search local when asked to play existing media, and search again in the same turn when the visitor supplies a useful new clue for an unresolved request. Follow next: play_media completes a play request now; ask needs one discriminating question using at most two returned titles/versions. Requests to create a new picture belong to the image skill.",
         "avoidWhen": "Do not play an ambiguous result before the visitor chooses. Do not repeat an unchanged failed query, discard a conflicting artist/version, or resume a cancelled request. For media_discovery_context_missing, start a new lookup using the complete known clues; ask only if they are missing.",
         "speech": "Keep the configured character naturally through search and recovery. A short in-character line may accompany a lookup; conversation does not replace the lookup. No fixed joke or catchphrase is required. On a miss follow next; offer actual alternatives only to resolve ambiguity or when asked."
       }, "completion": "response",
@@ -77,8 +77,8 @@
         "query": { "type": "string", "description": "Relevant visitor-supplied media clues only." }
       }, "required": ["query"], "additionalProperties": false },
       "rules": {
-        "useWhen": "Use only when a find_media result's next asks for it; the application decides whether online search is allowed.",
-        "avoidWhen": "Send only relevant media clues; ask about ambiguous results.",
+        "useWhen": "Use immediately for explicit YouTube requests, skipping find_media, or when find_media requests this search. The application checks permission.",
+        "avoidWhen": "Send only relevant media clues. Never search for a quoted, reported or negated request.",
         "speech": "Complete a clear play request with play_youtube in this turn; explain an actual search failure briefly."
       }, "completion": "response",
       "results": {

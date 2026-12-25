@@ -92,7 +92,8 @@ export async function runProfileConsoleQa(input: Phase4QaInput): Promise<Phase4Q
     const id=await evaluate<string>("return control('Editing avatar').value")
     await edit("set(control('Avatar name'),'Orion · Museum Guide')")
     await edit("set(control('Personality'),'A patient museum guide. Explain one idea at a time.')")
-    await edit("set(control('Wake phrase'),'Hello Ren')")
+    await edit("set(control('Conversation wake phrase'),'Hello Ren')")
+    await edit("set(control('Magic Mirror wake phrase'),'魔鏡你好')")
     await edit("document.querySelector('.avatar-wake-tuning').open=true;document.querySelector('[aria-label=\"Enable avatar wake tuning\"]').click()")
     await edit("set(document.querySelector('[aria-label=\"Wake threshold override\"]'),0.37)")
     await edit("set(document.querySelector('[aria-label=\"Wake score override\"]'),1.7)")
@@ -134,7 +135,7 @@ export async function runProfileConsoleQa(input: Phase4QaInput): Promise<Phase4Q
     await edit("click('Mirror')"); await edit("click('System')"); await edit("click('Advanced config')")
     await wait("return document.querySelector('[role=alert]')?.textContent.includes('unfinished changes')")
     await edit("click('Return to unfinished changes')")
-    await wait("return control('Avatar name').value==='Orion · Museum Guide' && control('Wake greeting').value==='Welcome to the museum.' && control('Wake phrase').value==='Hello Ren' && control('Sleep phrase').value==='Orion goodnight'")
+    await wait("return control('Avatar name').value==='Orion · Museum Guide' && control('Wake greeting').value==='Welcome to the museum.' && control('Conversation wake phrase').value==='Hello Ren' && control('Magic Mirror wake phrase').value==='魔鏡你好' && control('Sleep phrase').value==='Orion goodnight'")
     if(!await evaluate<boolean>("const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented"))throw Error('profile_reload_guard_missing')
     pass(step)
     step='profile_invalid_save'
@@ -152,7 +153,7 @@ export async function runProfileConsoleQa(input: Phase4QaInput): Promise<Phase4Q
     const saved=await input.runtime.console.getConfig(); if(!saved.ok||JSON.stringify(saved.value.active)!==activeBefore)throw Error('profile_save_changed_active')
     const profile=saved.value.draft.avatarCatalog?.avatars.find(a=>a.id===id)
     if(!profile||profile.modelId!==rig||profile.voice!=='cedar'||profile.voiceSpeed!==1.1||profile.voiceEffects?.pitchSemitones!==-3||profile.scenes.length!==1||profile.spells.length!==1)throw Error('profile_settings_not_isolated')
-    if(profile.wakePhrase!=='Hello Ren'||profile.sleepPhrase!=='Orion goodnight'
+    if(profile.wakePhrase!=='Hello Ren'||profile.magicWakePhrase!=='魔鏡你好'||profile.sleepPhrase!=='Orion goodnight'
       ||saved.value.draft.avatarCatalog?.avatars.find(a=>a.id===original)?.sleepPhrase!=='Luna goodnight')throw Error('profile_commands_not_isolated')
     if(!profile.wakeTuning?.enabled||profile.wakeTuning.phrase!=='Hello Ren'||profile.wakeTuning.threshold!==0.37
       ||profile.wakeTuning.score!==1.7||profile.wakeTuning.numTrailingBlanks!==2)throw Error('profile_wake_tuning_not_saved')
@@ -183,11 +184,12 @@ export async function runProfileConsoleQa(input: Phase4QaInput): Promise<Phase4Q
     await edit("click('Use on Mirror')")
     await wait(`const r=await window.magicMirror.getConfig();return r.ok&&r.value.active.avatarCatalog.activeAvatarId===${JSON.stringify(id)}&&r.value.active.voice==='cedar'`)
     await reload(); await wait(`return control('Editing avatar').value===${JSON.stringify(id)}`)
-    await wait("return control('Wake phrase').value==='Hello Ren'&&control('Sleep phrase').value==='Orion goodnight'")
+    await wait("return control('Conversation wake phrase').value==='Hello Ren'&&control('Magic Mirror wake phrase').value==='魔鏡你好'&&control('Sleep phrase').value==='Orion goodnight'")
     const prompts = await runPromptInspectorQa(input, 'Orion goodnight', 'profile')
     checks += prompts.checks; screenshots += prompts.screenshots
     const activated=await input.runtime.console.getConfig()
     if(!activated.ok||activated.value.active.wake.phrase!=='Hello Ren')throw Error('profile_wake_projection_missing')
+    if(activated.value.active.avatarCatalog?.avatars.find(a=>a.id===id)?.magicWakePhrase!=='魔鏡你好')throw Error('profile_magic_wake_not_published')
     const loadedWake=await input.runtime.getPublishedWakeConfigForRuntime()
     if(!loadedWake.tuning?.enabled||loadedWake.tuning.phrase!=='Hello Ren'||loadedWake.tuning.threshold!==0.37
       ||loadedWake.tuning.score!==1.7||loadedWake.tuning.numTrailingBlanks!==2)throw Error('profile_wake_tuning_not_loaded')

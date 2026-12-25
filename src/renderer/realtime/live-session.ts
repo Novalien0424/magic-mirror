@@ -3,11 +3,13 @@ import { LIVE_PROMPTS, livePrompts } from '../../shared/live-prompts'
 import type { AvatarSessionSettings } from '../../shared/avatar-prompt'
 import type { MirrorBridge, RealtimeSessionIdentity } from '../../shared/bridge'
 import type { RealtimeToolSpec } from '../../shared/realtime-tools'
-import { createLiveDelegation } from './live-delegation'
+import type { StudioPhase } from '../../shared/portrait-studio'
+import { createLiveDelegation, type LiveTaskHooks } from './live-delegation'
 
 export type LiveExchange = NonNullable<MirrorBridge['openLiveSession']>
 export type LiveOutput = (stream: MediaStream, enabled: () => boolean, speaking: (active: boolean) => void) => () => void
 export interface LiveOptions {
+  studio?: boolean
   identity: RealtimeSessionIdentity
   avatar: AvatarSessionSettings
   tools: readonly RealtimeToolSpec[]
@@ -18,8 +20,9 @@ export interface LiveOptions {
   speaking(active: boolean): void
   listen(): boolean
   audible(): boolean
-  invoke(name: string, args: string): Promise<unknown>
-  finalized?(): void
+  invoke(name: string, args: string, turn?: number): Promise<unknown>
+  finalized?(turn?: number): void
+  task?: LiveTaskHooks
   visitorTurn?(): number
   report(reason: string): void
   disconnected(): void
@@ -31,16 +34,22 @@ export function createLiveSession(options: LiveOptions) {
   let peer: RTCPeerConnection | undefined, events: RTCDataChannel | undefined, sender: RTCRtpSender | undefined
   let track: MediaStreamTrack | undefined, detach: (() => void) | undefined
   let ready = false, closed = false, speaking = false, silenced = false
+  let lookupTimer: ReturnType<typeof setTimeout> | undefined
+  let replyTimer: ReturnType<typeof setTimeout> | undefined
+  let speechEnded = 0, acknowledged = false
   let gateTimer: ReturnType<typeof setInterval> | undefined
   let rejectStart: (() => void) | undefined, resolveEnd: (() => void) | undefined
   let closing: Promise<void> | undefined
+  const prompts = livePrompts(options.avatar, options.tools, options.studio)
   const pendingContext = new Set<string>()
   let nextContext = 0, drained: (() => void) | undefined
   function send(event: Record<string, unknown>) {
     if (!ready || closed || events?.readyState !== 'open') throw Error('live_channel_unavailable')
     events.send(JSON.stringify(event))
   }
-  const delegation = createLiveDelegation({ send, invoke: options.invoke, report: options.report, finalized: options.finalized, visitorTurn: options.visitorTurn })
+  let structuredStep = false
+  const delegation = createLiveDelegation({ send, invoke: options.invoke, report: options.report, finalized: options.finalized, visitorTurn: options.visitorTurn,
+    applicationOwnsReply: () => structuredStep, task: options.task })
   let gatheringDone: (() => void) | undefined
   function fail() {
     if (closed) return
@@ -51,7 +60,7 @@ export function createLiveSession(options: LiveOptions) {
   function sync() {
     if (track) track.enabled = !closed && ready && options.listen()
   }
-  function context(content: string, type: 'session.thinking.append' | 'session.instructions.append' = 'session.thinking.append') {
+  function context(content: string, type: 'session.thinking.append' | 'session.instructions.append' | 'session.commentary.append' = 'session.thinking.append') {
     if (!ready || closed) return
     // A Unicode scalar can take up to four tokens. Keep each fragment below the 500-token limit.
     const chars = Array.from(content)
@@ -63,7 +72,52 @@ export function createLiveSession(options: LiveOptions) {
       }
     } catch { options.report('live_context_failed') }
   }
+  // The scripted prompts are out of band. Give both the voice and its backend
+  // the current application step, including transitions made entirely by silence.
+  function studioStep(guidance: string, phase: StudioPhase, skippedQuestion = false) {
+    clearTimeout(replyTimer)
+    if (!ready || closed || !options.studio) return
+    structuredStep = ['name', 'confirm', 'question', 'reveal'].includes(phase)
+    const update = skippedQuestion ? LIVE_PROMPTS.studioTimeout.replace('{{guidance}}', () => guidance) : guidance
+    context(update)
+    try {
+      send({ type: 'session.update', session: { delegation: { type: 'responses',
+        responses: { instructions: prompts.backendInstructions + '\n\n' + update, tool_choice: structuredStep ? 'required' : 'auto' } } } })
+      // Timeouts and image arrivals have no corresponding tool result. Put
+      // these after the obsolete step in history without requesting a turn.
+      if (skippedQuestion || phase === 'reveal') send({ type: 'response.item.create', item: {
+        type: 'message', role: 'developer', content: [{ type: 'input_text', text: update }],
+      } })
+    } catch { options.report('live_context_failed') }
+  }
+  // Live can treat a short confirmation as a backchannel. Give its normal
+  // delegation the first opportunity, then queue the actual final words once.
+  function studioReply(text: string, current: () => boolean) {
+    if (!options.studio || closed || !ready || !text.trim()) return
+    clearTimeout(replyTimer)
+    replyTimer = setTimeout(() => {
+      if (!closed && options.listen() && delegation.requestReply(text, current)) {
+        options.report('live_studio_reply_forwarded')
+      }
+    }, 2500)
+  }
+  function endLookup() {
+    clearTimeout(lookupTimer)
+    lookupTimer = undefined
+  }
+  function beginLookup(line: string) {
+    if (closed || !ready || acknowledged || lookupTimer || silenced || speaking) return
+    // Count from the end of speech, including backend routing. Never block the lookup.
+    const delay = speechEnded ? Math.max(0, speechEnded + 1000 - Date.now()) : 1000
+    lookupTimer = setTimeout(() => {
+      lookupTimer = undefined
+      if (closed || silenced || speaking || acknowledged || !options.listen() || !options.audible()) return
+      acknowledged = true
+      context(line, 'session.commentary.append')
+    }, delay)
+  }
   function interrupt() {
+    endLookup()
     if (closed || silenced) return
     silenced = true
     context(LIVE_PROMPTS.interrupt, 'session.instructions.append')
@@ -85,7 +139,7 @@ export function createLiveSession(options: LiveOptions) {
         let event: Record<string, unknown>
         try { event = JSON.parse(data) } catch { options.report('live_event_invalid'); return }
         if (!event || typeof event !== 'object') { options.report('live_event_invalid'); return }
-        if (event.type === 'session.instructions.appended' || event.type === 'session.thinking.appended') {
+        if (event.type === 'session.commentary.appended' || event.type === 'session.instructions.appended' || event.type === 'session.thinking.appended') {
           if (typeof event.client_event_id === 'string') pendingContext.delete(event.client_event_id)
           if (!pendingContext.size) drained?.()
           return
@@ -110,6 +164,7 @@ export function createLiveSession(options: LiveOptions) {
         detach?.()
         try {
           detach = options.output(new MediaStream([event.track]), () => ready && !closed && !silenced && options.audible(), active => {
+            if (active) { acknowledged = true; endLookup() }
             if (!closed && active !== speaking) { speaking = active; options.speaking(active) }
           })
         } catch { fail() }
@@ -137,7 +192,7 @@ export function createLiveSession(options: LiveOptions) {
         const sdp = connection.localDescription?.sdp
         if (!sdp) throw Error('live_offer_failed')
         const result = await options.open({ identity: options.identity, sdp, voice: options.voice,
-          ...livePrompts(options.avatar, options.tools) })
+          ...(options.studio ? { studio: true as const } : {}), ...prompts })
         if (closed) return
         if (!result.ok) { options.report(result.reason); throw Error('live_exchange_failed') }
         await connection.setRemoteDescription({ type: 'answer', sdp: result.sdp })
@@ -160,7 +215,9 @@ export function createLiveSession(options: LiveOptions) {
   function close() {
     if (closing) return closing
     closed = true
+    clearTimeout(replyTimer)
     clearInterval(gateTimer)
+    endLookup()
     gatheringDone?.()
     rejectStart?.()
     delegation.close()
@@ -186,7 +243,9 @@ export function createLiveSession(options: LiveOptions) {
     })()
     return closing
   }
-  return { connect, replaceTrack, close, sync, context, interrupt, get speaking() { return speaking },
-    visitorStarted() { silenced = false; sync() },
-    reset() { delegation.reset(); interrupt(); sync() } }
+  return { connect, replaceTrack, close, sync, context, studioStep, studioReply, interrupt, get speaking() { return speaking },
+    beginLookup, endLookup,
+    visitorStarted() { clearTimeout(replyTimer); endLookup(); speechEnded = 0; acknowledged = false; silenced = false; sync() },
+    visitorStopped() { speechEnded = Date.now() },
+    reset() { clearTimeout(replyTimer); delegation.reset(); interrupt(); sync() } }
 }

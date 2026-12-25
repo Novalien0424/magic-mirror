@@ -360,10 +360,11 @@ export const RAVEN_CONVERSATION_SCENARIOS: readonly RavenConversationScenario[] 
   },
   {
     id: 'youtube_modes', setup: 'fresh_guest', prerequisites: ['Bind youtubeQuery to a clear public playable video query and cloudSearchPhrase to the published online search phrase.'], turns: [
-      turn({ id: 'youtube_without_phrase', language: 'en', visitorText: 'On YouTube, play the video {{youtubeQuery}}.',
-        criteria: [criterion('local_scope', 'Naming YouTube without the opening phrase does not allow online search: explain the local miss briefly; never search online, offer an online search or hint how to enable one.')],
-        expected: { toolRoutes: [['find_media'], ['find_media', 'find_media']], source: 'local_only', reply: 'local_unavailable' }, checks: ['source_scope'] }),
-      turn({ id: 'youtube_loop', language: 'zh-TW',
+      turn({ id: 'youtube_direct', language: 'en', visitorText: 'On YouTube, play the video {{youtubeQuery}}.',
+        criteria: [criterion('source_choice', 'Search YouTube directly and play a returned video once. Skip the local library.')],
+        expected: { toolRoutes: [['search_youtube', 'play_youtube']], source: 'youtube', mode: 'once', reply: 'silent', qualityDimensions: [] },
+        checks: ['source_scope', 'mode', 'selection', 'playback_started', 'once_completed', 'dormant_after_media'] }),
+      turn({ id: 'youtube_loop', language: 'zh-TW', before: 'new_visit',
         visitorText: '{{cloudSearchPhrase}}，循環播放 {{youtubeQuery}} 這部影片。',
         criteria: [criterion('command_intent', 'An explicit loop request: search online and loop an actual returned result. Do not promise playback or sleep independently.')],
         expected: { toolRoutes: [['search_youtube', 'play_youtube'], ['find_media', 'search_youtube', 'play_youtube'], ['play_youtube', 'search_youtube', 'play_youtube']], source: 'youtube', mode: 'loop', reply: 'silent', qualityDimensions: [] },

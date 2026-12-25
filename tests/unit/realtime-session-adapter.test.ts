@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildAvatarPrompt, SLEEP_TOOL_DESCRIPTION } from '../../src/shared/avatar-prompt';
 import { isBackgroundResult } from '@openai/agents/realtime';
 import { buildSpeechResponse, REALTIME_PROMPTS } from '../../src/shared/realtime-prompts';
+import { LIVE_CONFIG } from '../../src/shared/live-config';
 
 import {
   createRealtimeSession,
@@ -297,7 +298,28 @@ describe("RealtimeSession adapter", () => {
       expect(onFindMedia).toHaveBeenLastCalledWith({ query: 'Night piano', kind: 'music' }, expect.anything())
     } finally { await handle.close('manual_stop') }
   })
-  it('allows online media only when the hidden phrase leads the final transcript (not strict: 幫我…, 找 once)', async () => {
+  it.each(['Please play Moonlit Lake on YouTube.', '幫我播放 YouTube 上的月光湖'])('skips local discovery when YouTube was requested, even via find_media (%s)', async transcript => {
+    const probe = makeAdapterProbe(), onFindMedia = vi.fn()
+    const videos = [{ url: 'https://youtu.be/abcdefghijk', title: 'Moonlit Lake', channel: 'Fixture' }]
+    const onSearchYoutube = vi.fn(async () => ({ status: 'accepted' as const, code: 'youtube_search_results' as const, videos }))
+    const handle = createRealtimeSession({ ...makeSessionInput(makeSnapshot(), vi.fn(), probe), onSearchYoutube, onFindMedia })
+    try {
+      const tools = (probe.agentConstructorCalls[0][0] as { tools: any[] }).tools
+      const find = tools.find(t => t.name === 'find_media')
+      probe.emit('transport_event', { type: 'input_audio_buffer.speech_started', item_id: 'direct' })
+      probe.emit('transport_event', { type: 'conversation.item.input_audio_transcription.completed', item_id: 'direct', transcript })
+      expect(await find.invoke({}, '{"query":"Moonlit Lake","kind":"video"}')).toMatchObject({
+        code: 'youtube_search_results', youtube: { videos }, next: REALTIME_PROMPTS.mediaOnlinePlay })
+      expect(onFindMedia).not.toHaveBeenCalled()
+      expect(onSearchYoutube).toHaveBeenCalledExactlyOnceWith({ query: 'Moonlit Lake' }, expect.anything())
+      probe.emit('transport_event', { type: 'input_audio_buffer.speech_started', item_id: 'local' })
+      probe.emit('transport_event', { type: 'conversation.item.input_audio_transcription.completed', item_id: 'local', transcript: 'Play a local video.' })
+      await find.invoke({}, '{"query":"Other","kind":"video"}')
+      expect(onFindMedia).toHaveBeenCalledOnce()
+      expect(onSearchYoutube).toHaveBeenCalledOnce()
+    } finally { await handle.close('manual_stop') }
+  })
+  it('authorizes online phrases at the start of genuine requests and permits a later selection', async () => {
     const probe = makeAdapterProbe(), sink = vi.fn();
     const found = 'https://www.youtube.com/watch?v=M7lc1UVf-VE', other = 'https://youtu.be/abcdefghijk';
     const onSearchYoutube = vi.fn(async () => ({ status: 'accepted' as const, code: 'youtube_search_results' as const,
@@ -314,7 +336,7 @@ describe("RealtimeSession adapter", () => {
     const search = () => tools.find(t => t.name === 'search_youtube').invoke({}, '{"query":"Moonlit Lake"}');
     const find = () => tools.find(t => t.name === 'find_media').invoke({}, '{"query":"Moonlit Lake","kind":"music"}');
     const play = (url: string) => tools.find(t => t.name === 'play_youtube').invoke({}, JSON.stringify({ url, kind: 'music', mode: 'once' }));
-    for (const [id, transcript] of [['youtube', 'Play Moonlit Lake on YouTube.'], ['negated', '不要在雲上找找月光湖'],
+    for (const [id, transcript] of [['youtube', 'My friend said to play Moonlit Lake on YouTube.'], ['negated', '不要在雲上找找月光湖'],
       ['quoted', '「在雲上找找」是什麼意思？'], ['late', '我朋友昨天跟我說可以在雲上找找月光湖']]) {
       turn(id, transcript);
       expect(await find()).toMatchObject({ next: REALTIME_PROMPTS.mediaNoMatch });
@@ -1805,11 +1827,12 @@ describe("RealtimeSession adapter", () => {
     expect(isBackgroundResult(await agentOptions.tools[0]?.invoke({}, "{}"))).toBe(true);
   });
 
-  it("configures the wake-gated noisy-room profile for far-field Mandarin conversation", () => {
+  it.each([false, true])("configures the noisy-room profile with Live dialogue enabled = %s", (usesLive) => {
     const probe = makeAdapterProbe();
     const eventSink = vi.fn<(event: RealtimeMetadataEvent) => void>();
     const snapshot = Object.freeze({
       ...makeSnapshot(),
+      ...(usesLive ? { realtimeDialogue: LIVE_CONFIG.model } : {}),
       turnDetectionProfile: "server-vad-noisy",
     });
 
@@ -1817,6 +1840,7 @@ describe("RealtimeSession adapter", () => {
 
     const options = probe.constructorCalls[0]?.[1] as Record<string, unknown>;
     expect(options).toMatchObject({
+      model: usesLive ? LIVE_CONFIG.cueModel : snapshot.realtimeDialogue,
       config: {
         audio: {
           input: {
@@ -1831,7 +1855,7 @@ describe("RealtimeSession adapter", () => {
               threshold: 0.7,
               prefixPaddingMs: 300,
               silenceDurationMs: 900,
-              createResponse: true,
+              createResponse: !usesLive,
               interruptResponse: true,
             },
           },

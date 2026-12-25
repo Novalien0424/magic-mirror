@@ -11,6 +11,12 @@ const area = (box: CameraFace): number => box.width * box.height
 const full = (box: CameraFace): boolean => box.x >= EDGE && box.y >= EDGE
   && box.x + box.width <= 1 - EDGE && box.y + box.height <= 1 - EDGE
 
+export function selectPhotoFace(faces: readonly CameraFace[]): CameraFace | undefined {
+  if (!faces.length) return undefined
+  const whole = faces.filter(full)
+  return (whole.length ? whole : faces).reduce((a, b) => area(a) >= area(b) ? a : b)
+}
+
 /**
  * Whose photo this is (owner 11-15): several people may be in view; the picture follows the
  * nearest person (largest face) whose whole face is inside the frame, else the nearest face.
@@ -23,8 +29,7 @@ export function selectPhotoSubject(frame: Pick<CameraSnapshot, 'width' | 'height
   if (!faces) return frame.faceCount === 1 ? {} : null
   if (!faces.length) return null
   if (faces.length === 1) return {}
-  const whole = faces.filter(full)
-  const subject = (whole.length ? whole : faces).reduce((a, b) => area(a) >= area(b) ? a : b)
+  const subject = selectPhotoFace(faces)!
   // Vision's box spans brow to chin: leave room for hair above and shoulders below.
   let left = subject.x - subject.width, right = subject.x + 2 * subject.width
   const top = subject.y - 0.9 * subject.height, bottom = subject.y + 3.1 * subject.height

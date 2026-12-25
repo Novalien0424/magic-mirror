@@ -44,6 +44,7 @@ import { AvatarCanvas } from '../avatar/AvatarCanvas'
 import type { StudioView } from '../../shared/portrait-studio'
 import { PortraitStudioLayer, studioCoversAvatar } from './portrait-studio-layer'
 import { downscaleStudioImage } from './studio-image'
+import { DeveloperPreview } from './DeveloperPreview'
 import { ImageSkillLayer } from './image-skill-layer'
 import type { ImageSkillView } from '../../shared/image-skill'
 import {
@@ -390,6 +391,7 @@ function createMirrorRuntimeCleanup(
 function createMirrorRealtimeRuntimeOwner(
   bridge: MirrorRealtimeRuntimeBridge,
   avatarAudio: {
+    readonly onDeveloperMode: (identity: RealtimeSessionIdentity | null) => void
     readonly onOutputAvailable: (output: RealtimeAudioOutput) => void
     readonly onOutputDisposed: (output: RealtimeAudioOutput) => void
     readonly onActivity: (activity: AvatarAudioActivity) => void
@@ -491,6 +493,13 @@ function createMirrorRealtimeRuntimeOwner(
     onFindMedia: bridge.findMedia,
     onSearchYoutube: bridge.searchYoutube,
     onCameraCapture: identity => bridge.captureCamera(identity),
+    onDeveloperMode: (enabled, identity) => {
+      const current = owner.getSnapshot()
+      if (current.state === 'active' && current.currentIdentity?.realtimeSessionId === identity.realtimeSessionId
+        && current.currentIdentity.sessionGeneration === identity.sessionGeneration) {
+        avatarAudio.onDeveloperMode(enabled ? identity : null)
+      }
+    },
     onStudioRequest: bridge.studio,
     onImageRequest: bridge.imageSkill,
     prepareStudioImage: url => downscaleStudioImage(url),
@@ -862,6 +871,7 @@ function AvatarApp({ interruptComposition }: AppProps = {}): React.JSX.Element {
   const [toolWorking, setToolWorking] = useState(false)
   const [avatarSpeechActive, setAvatarSpeechActive] = useState(false)
   const [mediaSkillState, setMediaSkillState] = useState({ active: false, hideAvatar: false, fadeMs: 0 })
+  const [developerSession, setDeveloperSession] = useState<RealtimeSessionIdentity | null>(null)
   const [studioView, setStudioView] = useState<StudioView | null>(null)
   const [imageView, setImageView] = useState<ImageSkillView | null>(null)
   // Keeps the avatar's fade-in after the portrait frame closes (the media fade variable may be 0).
@@ -952,6 +962,9 @@ function AvatarApp({ interruptComposition }: AppProps = {}): React.JSX.Element {
     }
   }, [])
   const view = projectMirrorSnapshot(snapshot)
+  useEffect(() => {
+    if (view.state !== 'active') setDeveloperSession(null)
+  }, [view.state])
   presentationLifecycleRef.current = view.state
   useLayoutEffect(() => {
     const gate = createPresentationGreetingGate({ onReason: reason => {
@@ -1061,6 +1074,7 @@ function AvatarApp({ interruptComposition }: AppProps = {}): React.JSX.Element {
     try {
       const coordinator = ensureAvatarAudioCoordinator()
       const sceneRuntime = createMirrorRealtimeRuntimeOwner(bridge, {
+        onDeveloperMode: setDeveloperSession,
         onOutputAvailable: (output) => {
           avatarAudioOutputRef.current = output
           avatarMediaControllerRef.current?.setRealtimeOutput(output)
@@ -1068,6 +1082,7 @@ function AvatarApp({ interruptComposition }: AppProps = {}): React.JSX.Element {
         },
         onOutputDisposed: (output) => {
           if (avatarAudioOutputRef.current !== output) return
+          setDeveloperSession(null)
           avatarAudioOutputRef.current = null
           setAvatarSpeechActive(false)
           setToolWorking(false)
@@ -1444,6 +1459,7 @@ function AvatarApp({ interruptComposition }: AppProps = {}): React.JSX.Element {
           }}
         />
         </PresentationStage>
+        {studioShown && developerSession && <DeveloperPreview identity={developerSession} />}
         <div
           className="scene-visual"
           aria-hidden="true"

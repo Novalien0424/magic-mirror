@@ -69,7 +69,7 @@ const ACTIONS: Readonly<Record<string, string>> = {
   studio_not_active: 'Interactive Studio is not running.',
   studio_paused_quota_exhausted: 'Not started: the ChatGPT plan’s image limit was reached recently. Visits resume after 15 minutes or a successful test picture (System → Studio service).',
   studio_paused_auth_required: 'Not started: ChatGPT rejected the sign-in recently. Sign in again, then run a test picture (System → Studio service) to resume visits.',
-  mirror_mode_magic: 'Magic Mirror selected. Wake with the Persona phrase for a photo transformation.',
+  mirror_mode_magic: 'Magic Mirror selected. Use the Magic Mirror wake phrase for a photo transformation.',
   mirror_mode_studio: 'Mirror mode: Interactive Studio. The mirror now wakes to the studio wake phrase; a visitor already in conversation enters the studio now.',
   mirror_mode_conversation: 'Mirror mode: Conversation. The mirror now wakes to the Persona wake phrase; a running studio closes now.',
   mirror_mode_save_failed: 'The Mirror mode could not be saved and was not changed. Check Events, then try again.',
@@ -328,6 +328,8 @@ export function StudioLiveControls({ bridge, bridgeAvailable, lifecycle, visible
   const conversationHelp = active && mode === 'magic' ? 'Ends this visit. Wake with the Persona phrase to start a conversation.'
     : active && status?.active ? 'Switches the Mirror to Conversation: the running studio closes now and the conversation continues.'
     : 'Switches the Mirror to Conversation: the mirror wakes to the Persona wake phrase and starts a normal conversation.'
+  const magicHelp = status?.imageSkillEnabled === false ? ACTIONS.studio_skill_disabled!
+    : `Switches to Magic Mirror. Wake with ${status?.magicWakePhrase ? `「${status.magicWakePhrase}」` : 'the Magic Mirror wake phrase'} for a flattering portrait or a transformation. Configure the phrase in Avatars → Persona. Each picture requires photo permission.`
   // Mode buttons need the current mode; say why they are disabled while it cannot be read.
   const modeUnknown = available && !mode && readFailure
     ? `Mirror mode unknown: reading the studio status failed (${readFailure.error}; ${readFailure.reason}). Retrying every ${LIVE_POLL_MS / 1000} s; check Events if this continues.` : ''
@@ -339,7 +341,7 @@ export function StudioLiveControls({ bridge, bridgeAvailable, lifecycle, visible
       <HelpButton placement="below" aria-pressed={mode === 'conversation'}
         help={modeUnknown || conversationHelp} disabled={!available || busy || !mode} onClick={() => { if (mode !== 'conversation') void run({ action: 'mode', mode: 'conversation' }) }}>Conversation</HelpButton>
       <HelpButton placement="below" aria-pressed={mode === 'magic'}
-        help={modeUnknown || 'Ends the current visit. Wake with the Persona phrase for a flattering portrait or a transformation. Each picture requires photo permission and uses the OpenAI API.'}
+        help={modeUnknown || magicHelp}
         disabled={!available || busy || !mode || status?.imageSkillEnabled === false} onClick={() => { if (mode !== 'magic') void run({ action: 'mode', mode: 'magic' }) }}>Magic Mirror</HelpButton>
       <HelpButton placement="below" aria-pressed={mode === 'studio'}
         help={modeUnknown || studioHelp} disabled={!available || busy || !mode || status?.imageSkillEnabled === false} onClick={() => { if (mode !== 'studio') void run({ action: 'mode', mode: 'studio' }) }}>Interactive Studio</HelpButton>

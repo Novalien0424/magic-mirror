@@ -13,6 +13,7 @@ function audioOnlySdp(sdp: string): boolean {
 }
 
 const offerSchema = z.strictObject({
+  studio: z.literal(true).optional(),
   identity: z.strictObject({
     realtimeSessionId: z.string().min(1).max(128),
     sessionGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),

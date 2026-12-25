@@ -2,13 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createLiveSession, type LiveOptions } from '../../src/renderer/realtime/live-session'
 import { LIVE_CONFIG } from '../../src/shared/live-config'
 import { livePrompts } from '../../src/shared/live-prompts'
-import { avatarRealtimeTools } from '../../src/shared/avatar-prompt'
+import { avatarRealtimeTools, studioToolSpecs } from '../../src/shared/avatar-prompt'
 import { defaultExperience, sessionExperience } from '../../src/shared/portrait-studio'
 
 const avatar = { name: 'Raven', personality: 'A dry and observant sage.', speakingStyle: 'Measured delivery.', wakeGreeting: 'Awake', sleepFarewell: 'Sleep' }
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
-function fixture() {
+function fixture(studio = false) {
   vi.useFakeTimers()
   vi.stubGlobal('MediaStream', class { constructor(readonly tracks: unknown[]) {} })
   const mic = { enabled: true, stop: vi.fn() }, clone = { enabled: true, stop: vi.fn() }
@@ -25,12 +25,75 @@ function fixture() {
     audible: vi.fn(() => true), disconnected: vi.fn(), invoke: vi.fn(), report: vi.fn(),
     stream: { getAudioTracks: () => [{ ...mic, clone: () => clone }] } as unknown as MediaStream,
     avatar, voice: 'cedar', identity: { realtimeSessionId: 'synthetic', sessionGeneration: 1 },
-    tools: avatarRealtimeTools(avatar), open: vi.fn<LiveOptions['open']>().mockResolvedValue({ ok: true, sdp: 'answer' }) }
+    studio, tools: studio ? studioToolSpecs(avatar) : avatarRealtimeTools(avatar), open: vi.fn<LiveOptions['open']>().mockResolvedValue({ ok: true, sdp: 'answer' }) }
   const client = createLiveSession(options)
   return { client, options, peer, channel, receive, detach, sender, mic, clone }
 }
 
 describe('Live voice session', () => {
+  it('forwards a missed Studio reply once, never silence, a superseded reply or in-flight work', async () => {
+    const f = fixture(true)
+    await f.client.connect()
+    f.client.studioReply(' ', () => true)
+    await vi.advanceTimersByTimeAsync(3000)
+    f.client.studioReply('superseded', () => true)
+    f.client.visitorStarted()
+    await vi.advanceTimersByTimeAsync(3000)
+    f.client.studioReply('already answered', () => false)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(f.channel.send).not.toHaveBeenCalled()
+    f.client.studioReply('yes', () => true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(f.channel.send.mock.calls.map(([data]) => JSON.parse(data))).toMatchObject([
+      { type: 'response.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'yes' }] } },
+      { type: 'response.create' },
+    ])
+    f.receive({ type: 'response.event', event: { type: 'response.created', response: { id: 'in-flight' } } })
+    f.client.studioReply('in progress', () => true)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(f.channel.send).toHaveBeenCalledTimes(2)
+    const closing = f.client.close()
+    f.receive({ type: 'session.closed' })
+    await closing
+  })
+  it('isolates Studio tools, uses the Studio character and supplies each new step to voice and reasoning', async () => {
+    const experience = sessionExperience(defaultExperience())
+    const configured = { ...avatar, experience: { ...experience, studio: { ...experience.studio, character: 'A poetic painter.' } } }
+    const spec = livePrompts(configured, studioToolSpecs(configured), true)
+    expect(spec.instructions).toContain('A poetic painter.')
+    expect(spec.backendInstructions).toContain('A poetic painter.')
+    const f = fixture(true)
+    await f.client.connect()
+    const offer = f.options.open.mock.calls[0]![0]
+    expect(offer.studio).toBe(true)
+    const tools = offer.tools.map(t => t.name)
+    expect(tools).toContain('studio_answer')
+    for (const name of ['find_media','memory','play_youtube','start_portrait_studio']) expect(tools).not.toContain(name)
+    f.client.studioStep('The next answer belongs to question 3.', 'question')
+    const updates = f.channel.send.mock.calls.map(([data]) => JSON.parse(data))
+    expect(updates[0]).toMatchObject({ type: 'session.thinking.append', content: 'The next answer belongs to question 3.' })
+    expect(updates[1].session.delegation.responses.instructions).toContain('question 3.')
+    f.receive({ type: 'session.thinking.appended', client_event_id: updates[0].event_id })
+    f.client.studioStep('Question 4', 'question', true)
+    const timeout = f.channel.send.mock.calls.slice(2).map(([data]) => JSON.parse(data))
+    expect(timeout.at(-1)).toMatchObject({ type: 'response.item.create', item: { role: 'developer',
+      content: [{ text: expect.stringContaining('Question 4') }] } })
+    expect(timeout.some(e => e.type === 'response.create')).toBe(false)
+    for (const e of timeout) if (e.type === 'session.thinking.append')
+      f.receive({ type: 'session.thinking.appended', client_event_id: e.event_id })
+    f.channel.send.mockClear()
+    f.client.studioStep('Still painting', 'painting')
+    f.client.studioStep('Picture displayed', 'reveal')
+    const reveal = f.channel.send.mock.calls.map(([data]) => JSON.parse(data))
+    expect(reveal.filter(e => e.type === 'session.update').map(e => e.session.delegation.responses.tool_choice)).toEqual(['auto', 'required'])
+    expect(reveal.at(-1)).toMatchObject({ type: 'response.item.create', item: { role: 'developer',
+      content: [{ text: 'Picture displayed' }] } })
+    for (const e of reveal) if (e.type === 'session.thinking.append')
+      f.receive({ type: 'session.thinking.appended', client_event_id: e.event_id })
+    const closing = f.client.close()
+    f.receive({ type: 'session.closed' })
+    await closing
+  })
   it('keeps the published persona in both prompts and uses only enabled Magic Mirror tools', () => {
     const prompts = livePrompts({ ...avatar, experience: { ...sessionExperience(defaultExperience()), defaultMode: 'magic' } })
     for (const prompt of [prompts.instructions, prompts.backendInstructions]) {
@@ -93,6 +156,49 @@ describe('Live voice session', () => {
     f.receive({ type: 'session.closed' })
     await closing
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('offers one progress cue after a second of waiting, including time spent routing', async () => {
+    const f = fixture()
+    await f.client.connect()
+    f.client.visitorStopped()
+    await vi.advanceTimersByTimeAsync(750)
+    f.client.beginLookup('checking')
+    await vi.advanceTimersByTimeAsync(249)
+    expect(f.channel.send).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    const update = JSON.parse(f.channel.send.mock.calls[0]![0])
+    expect(update).toMatchObject({ type: 'session.commentary.append', delegation_id: null, content: 'checking' })
+    f.receive({ type: 'session.commentary.appended', client_event_id: update.event_id })
+    f.client.beginLookup('duplicate')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(f.channel.send).toHaveBeenCalledOnce()
+    const ending = f.client.close()
+    f.receive({ type: 'session.closed' })
+    await ending
+  })
+  it('skips progress after fast completion, interruption, a spoken reply or a blocked cue', async () => {
+    const f = fixture()
+    await f.client.connect()
+    f.client.beginLookup('fast')
+    f.client.endLookup()
+    await vi.advanceTimersByTimeAsync(1100)
+    f.client.beginLookup('interrupted')
+    f.client.visitorStarted()
+    await vi.advanceTimersByTimeAsync(1100)
+    f.client.beginLookup('answered')
+    f.peer.ontrack({ track: { kind: 'audio' } })
+    const speak = f.options.output.mock.calls[0]![2]
+    speak(true); speak(false)
+    await vi.advanceTimersByTimeAsync(1100)
+    f.client.visitorStarted()
+    f.client.beginLookup('muted')
+    f.options.audible.mockReturnValue(false)
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(f.channel.send).not.toHaveBeenCalled()
+    const ending = f.client.close()
+    f.receive({ type: 'session.closed' })
+    await ending
   })
 
   it('fails closed on a mismatched provider model', async () => {

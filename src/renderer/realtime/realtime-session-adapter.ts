@@ -2,10 +2,12 @@ import { RunContext } from '@openai/agents'
 import { LIVE_CONFIG } from '../../shared/live-config'
 import { LIVE_PROMPTS } from '../../shared/live-prompts'
 import { createLiveSession, type LiveExchange, type LiveOutput } from './live-session'
+import { LiveChatWork, mediaAction, type MediaWork } from './live-chat-work'
 import { REALTIME_PROMPTS, buildAuditionPrompt, buildSpeechResponse, sameSpokenQuestion } from '../../shared/realtime-prompts'
 import { danceWelcomeLine } from '../../shared/dance-prompt'
 import { memoryNeedsReset } from '../../shared/memory'
 import {
+  backgroundResult,
   RealtimeAgent,
   RealtimeSession,
   type RealtimeSessionOptions,
@@ -17,7 +19,7 @@ import { playSpeechScript } from './speech-script'
 import { MAGIC_MIRROR } from '../../shared/magic-mirror'
 import { IMAGE_SKILL, type ImageSkillEvent, type ImageSkillReply, type ImageSkillRequest } from '../../shared/image-skill'
 import { MemoryDialogue } from './memory-dialogue'
-import { isSpellAttempt, matchPlayRequest, matchSearchPhrase, spokenCommandKey } from '../../shared/spoken-command'
+import { isSpellAttempt, matchPlayRequest, matchSearchPhrase, matchYoutubePhrase, spokenCommandKey } from '../../shared/spoken-command'
 import { bindRealtimeTools, type RealtimeToolHandler, type ToolFailureReason } from './realtime-tool-bindings'
 import { mergedMediaTool } from './merged-media-tool'
 import { MediaSearchContext } from './media-search-context'
@@ -117,6 +119,7 @@ export interface CreateRealtimeSessionInput {
   readonly eventSink: RealtimeMetadataEventSink
   readonly onFailure?: RealtimeFailureCallback
   readonly onReturnToDormant?: () => void | PromiseLike<void>
+  readonly onDeveloperMode?: (enabled: boolean, identity: import('../../shared/bridge').RealtimeSessionIdentity) => void
   readonly onCameraCapture?: (identity: import('../../shared/bridge').RealtimeSessionIdentity) => Promise<import('../../shared/camera-tracking').CameraSnapshot | null>
   readonly onMediaRequest?: (request: import('../../shared/media-skill').MediaSkillRequest,
     identity: import('../../shared/bridge').RealtimeSessionIdentity) => Promise<import('../../shared/media-skill').MediaSkillResult>
@@ -485,6 +488,17 @@ export function createRealtimeSession(
   const dependencies = input.dependencies
   const usesLive = !input.preview && input.snapshot.realtimeDialogue === LIVE_CONFIG.model
   let live: ReturnType<typeof createLiveSession> | undefined
+  // One capture. During a visitor-requested Studio the original Chat sender is
+  // disabled, so the caption, portrait and answers never enter its history.
+  let chatLive: ReturnType<typeof createLiveSession> | undefined
+  let studioLive: ReturnType<typeof createLiveSession> | undefined
+  let studioLiveTools: ReturnType<typeof bindRealtimeTools> = []
+  let studioReplyTurn = -1
+  let studioComment: { started: boolean; finish(spoken: boolean): void } | undefined
+  const closeLive = () => {
+    chatWork?.reset()
+    return Promise.all([chatLive?.close(), studioLive?.close()])
+  }
   let liveTools: ReturnType<typeof bindRealtimeTools> = []
   let liveSpokeFor = ''
   let session: SessionLike
@@ -510,11 +524,10 @@ export function createRealtimeSession(
   const applicationResponses = new Set<string>()
   let mediaPlaybackActive = false
   let memoryResetPending = false
-  // Online media needs the avatar's hidden phrase to open the visitor's final
-  // transcript (owner ruling 2026-10-14); the phrase alone also covers the next
-  // turn. Results of an allowed search stay playable for a later selection.
+  // Only final ASR can grant an online lookup. An explicit YouTube request also
+  // selects the source, while general online searches retain local-first behavior.
   const cloudSearchPhrase = input.avatar?.cloudSearchPhrase ?? DEFAULT_CLOUD_SEARCH_PHRASE
-  let onlineTurns = 0
+  let onlineTurns = 0, youtubeTurns = 0
   const onlineCandidates = new Set<string>()
   let localSearchClue: { generation: number; text: string } | undefined
   // Owner 2026-11-07: a song the visitor asked to play from an online search must play. If the
@@ -543,12 +556,35 @@ export function createRealtimeSession(
   let questionToolEnded = false
   const promptAvatar: AvatarSessionSettings = input.avatar ?? { ...REALTIME_PROMPTS.defaults, speakingStyle: '', wakeGreeting: input.wakeGreeting ?? '', sleepFarewell: input.sleepFarewell ?? DEFAULT_PRESENTATION.sleepFarewell! }
   const magic = !input.preview && promptAvatar.experience?.defaultMode === 'magic' && promptAvatar.skills?.imageGeneration !== false
+  const developerCommands = magic && input.onDeveloperMode ? ['進入工程模式', '退出工程模式'] : []
+  const developerKeys = developerCommands.map(spokenCommandKey)
+  const chatWork = usesLive && !magic && promptAvatar.experience?.defaultMode !== 'portrait_studio' ? new LiveChatWork({
+    finished: () => chatLive?.endLookup(),
+    timeout: () => {
+      liveReport('live_task_timeout')
+      chatLive?.context(LIVE_PROMPTS.mediaEnded)
+    },
+    progress(kind) {
+      if (!chatLive || live !== chatLive || chatLive.speaking || visitorSpeaking || !liveListening(false) || commandTurnOwned
+        || cues.size || speechScripts.size || memoryAudioResponses.size || activeMemoryResponses.size) {
+        liveReport('live_task_progress_skipped')
+        return
+      }
+      const lines = kind === 'image' ? LIVE_PROMPTS.imageProgress : LIVE_PROMPTS.mediaProgress
+      chatLive.context(lines[replyLanguage === 'english' ? 'en' : 'zh'], 'session.commentary.append')
+    },
+  }) : undefined
+  let sleepTurn = -1
+  function mediaOrigin() {
+    return { turn: memoryTurnGeneration, item: memoryLatestItem, online: onlineTurns > 0, youtube: youtubeTurns > 0,
+      clue: localSearchClue?.generation === memoryTurnGeneration ? localSearchClue.text : undefined }
+  }
   const baseInstructions = input.preview ? buildAuditionPrompt(input.avatar?.speakingStyle ?? '') : buildAvatarPrompt(promptAvatar)
   const wireTurnDetection = { type: turnDetection.type, interrupt_response: true,
     ...(turnDetection.eagerness ? { eagerness: turnDetection.eagerness } : {}),
     ...(turnDetection.threshold !== undefined ? { threshold: turnDetection.threshold, prefix_padding_ms: turnDetection.prefixPaddingMs, silence_duration_ms: turnDetection.silenceDurationMs } : {}) }
   const memoryDialogue = new MemoryDialogue({ baseInstructions,
-    manualResponses: usesLive, onInstalled: state => live?.context(state), speakingStyle: input.avatar?.speakingStyle ?? '', turnDetection: wireTurnDetection,
+    manualResponses: usesLive, onInstalled: state => chatLive?.context(state), speakingStyle: input.avatar?.speakingStyle ?? '', turnDetection: wireTurnDetection,
     send: event => transport.sendEvent(event),
     input: (phase, token, text) => {
       const operation = memoryInputQueue.then(() => {
@@ -567,7 +603,7 @@ export function createRealtimeSession(
     if (closed || memoryTransportClosed) return
     clearCommandCandidate()
     memoryTransportClosed = true; memoryDialogue.close(); pendingQuestion = undefined
-    try { await Promise.all([live?.close(), session.close()]); await input.onMemoryReset?.({ realtimeSessionId: input.sessionId, sessionGeneration }) }
+    try { await Promise.all([closeLive(), session.close()]); await input.onMemoryReset?.({ realtimeSessionId: input.sessionId, sessionGeneration }) }
     catch { reportFailure('active_disconnect', 'realtime_disconnect', 'failed', 'cause=transport_error') }
   }
   function askPendingQuestion(): void {
@@ -655,8 +691,18 @@ export function createRealtimeSession(
     if (closed || !input.onStudioRequest) return null
     try { return await input.onStudioRequest(request, studioIdentity()) } catch { return null }
   }
+  let imageCompletions = 0
   async function imageRequest(request: ImageSkillRequest): Promise<ImageSkillReply> {
-    try { return await input.onImageRequest?.(request, studioIdentity()) ?? { status: 'failed', code: 'image_unavailable' } }
+    const before = imageCompletions
+    try {
+      const result = await input.onImageRequest?.(request, studioIdentity()) ?? { status: 'failed' as const, code: 'image_unavailable' }
+      if (chatWork && !closed && !studioActive && !cameraViewingPending && before === imageCompletions
+        && result.status === 'accepted' && ['image_started', 'image_revising', 'image_photo_approved'].includes(result.code)) {
+        chatWork.setImage(true)
+        chatLive?.context(LIVE_PROMPTS.imagePending)
+      }
+      return result
+    }
     catch { return { status: 'failed', code: 'image_unavailable' } }
   }
   const sleepToolNames = new Set(toolSpecs.filter(spec => spec.handler === 'return_to_dormant').map(spec => spec.name))
@@ -673,27 +719,50 @@ export function createRealtimeSession(
     return typeof result === 'string' ? result : { outcome: result.status, code: result.code }
   }
   const localQueryKey = (query: string) => query.trim().toLowerCase().replace(/\s+/gu, ' ')
-  async function findLocalMedia(request: import('../../shared/media-discovery').MediaDiscoveryRequest, generation: number) {
+  function currentLookup(job: MediaWork | undefined, generation: number) {
+    return !closed && !memoryTransportClosed && !mediaPlaybackActive && !returnToDormantPending && !studioActive
+      && (job ? chatWork?.media === job && live === chatLive && !memoryResetPending && !farewellRequested
+        : !commandTurnOwned && generation === memoryTurnGeneration)
+  }
+  async function playSelected(request: import('../../shared/media-skill').MediaSkillRequest, job?: MediaWork) {
+    if (!job) return requestMedia(request)
+    if (!chatWork?.claim(job)) return 'ignored' as const
+    chatLive?.endLookup()
+    try {
+      // Wait for Raven's processed speech, never for a crowded room to go quiet.
+      const until = Date.now() + 6000
+      while (chatLive?.speaking && currentLookup(job, job.turn) && Date.now() < until)
+        await new Promise(resolve => setTimeout(resolve, 50))
+      if (currentLookup(job, job.turn) && !chatLive?.speaking) await input.waitForOutputTail?.()
+      if (!currentLookup(job, job.turn) || !liveListening(false) || commandTurnOwned) {
+        liveReport('live_tool_stale')
+        return 'ignored' as const
+      }
+      job.submitted = true
+      return await requestMedia(request)
+    } finally { chatWork.finish(job) }
+  }
+  async function findLocalMedia(request: import('../../shared/media-discovery').MediaDiscoveryRequest, generation: number, job?: MediaWork) {
     const lookup = (query: typeof request) => withWorking(async () => await input.onFindMedia?.(query, { realtimeSessionId: input.sessionId, sessionGeneration })
       ?? { status: 'failed' as const, code: 'media_discovery_unavailable', resources: [], total: 0 })
     let media = await lookup(request)
-    const item = memoryLatestItem
+    const item = job?.item ?? memoryLatestItem
     if (media.status === 'accepted' && media.resources.length === 0 && !closed && !commandTurnOwned
       && generation === memoryTurnGeneration && item && !finalCommandInputs.has(item)) await new Promise<void>(resolve => {
       const done = () => { clearTimeout(timer); memoryInputWaiters.delete(done); resolve() }
       const timer = setTimeout(done, 1500)
       memoryInputWaiters.add(done)
     })
-    const clue = localSearchClue
+    const clue = job ? job.clue && { generation, text: job.clue } : localSearchClue
     // Recover literal titles lost in a model-written query. This is discovery
     // only: preserve ambiguity, never select/play. An empty lookup can briefly
     // await its own final ASR; ordinary dialogue has no transcript gate.
-    if (!closed && !commandTurnOwned && generation === memoryTurnGeneration && clue?.generation === generation
+    if (currentLookup(job, generation) && clue && clue.generation === generation
       && media.status === 'accepted' && media.resources.length === 0 && localQueryKey(clue.text) !== localQueryKey(request.query)) {
       emitMetadata(input, 'realtime_observer_event', 'info', 'media_discovery_visitor_clue', sessionGeneration, createdAt)
       media = await lookup({ ...request, query: clue.text })
     }
-    if (!closed && generation === memoryTurnGeneration) lastLocalSearch = { generation, query: localQueryKey(request.query), media }
+    if (currentLookup(job, generation)) lastLocalSearch = { generation, query: localQueryKey(request.query), media }
     return media
   }
   async function onlineMediaRestriction(): Promise<'media_source_restricted' | 'media_source_unconfirmed' | undefined> {
@@ -909,30 +978,37 @@ export function createRealtimeSession(
         return imageTool({ action: 'camera_permission', language: replyLanguage === 'english' ? 'en' : 'zh' })
       },
       find_media: async args => {
-        const generation = memoryTurnGeneration
+        const job = chatWork?.media
+        const generation = job?.turn ?? memoryTurnGeneration
         const stale = () => ({ outcome: 'ignored' as const, media: { status: 'rejected' as const, code: 'media_discovery_stale', resources: [], total: 0 } })
         if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending) return stale()
+        // Even if the model picks the local tool, don't query the library for an
+        // explicitly selected YouTube source. The shared handler rechecks ownership.
+        if ((job ? job.youtube : youtubeTurns > 0) && args.kind !== 'image' && finalCommandInputs.has(job?.item ?? memoryLatestItem)) {
+          return toolHandlers.search_youtube!({ query: args.query })
+        }
         const request = mediaSearch.prepare({ query: args.query as string, kind: args.kind as import('../../shared/media-discovery').MediaDiscoveryRequest['kind'] }, args.context === 'refine' ? 'refine' : 'new', generation)
         if (!request) return { outcome: 'accepted', media: { status: 'accepted', code: 'media_discovery_context_missing', resources: [], total: 0 }, next: 'ask' }
-        let media = await findLocalMedia(request, generation)
-        if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || generation !== memoryTurnGeneration) return stale()
+        let media = await findLocalMedia(request, generation, job)
+        if (!currentLookup(job, generation)) return stale()
         media = mediaSearch.remember(request, media, generation, args.context === 'refine')
-        const online = args.kind !== 'image' && media.code === 'media_discovery_no_match' && !await onlineMediaRestriction()
-        if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || generation !== memoryTurnGeneration) return stale()
+        const online = args.kind !== 'image' && media.code === 'media_discovery_no_match' && (job ? job.online : !await onlineMediaRestriction())
+        if (!currentLookup(job, generation)) return stale()
         return { outcome: media.status, media, next: online ? 'search_youtube' : mediaDiscoveryNext(media) }
       },
       search_youtube: async args => {
-        const generation = memoryTurnGeneration
+        const job = chatWork?.media
+        const generation = job?.turn ?? memoryTurnGeneration
         const stale = () => ({ outcome: 'ignored' as const, youtube: { status: 'rejected' as const, code: 'youtube_search_stale' as const, videos: [] } })
         if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending) return stale()
-        const restriction = await onlineMediaRestriction()
-        if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || generation !== memoryTurnGeneration) return stale()
+        const restriction = job ? (job.online ? undefined : 'media_source_restricted' as const) : await onlineMediaRestriction()
+        if (!currentLookup(job, generation)) return stale()
         if (restriction) {
           // Without the phrase this stays a local lookup. Reuse only this turn's
           // literal query; a miss never becomes an online search.
           const media = (lastLocalSearch?.generation === generation && lastLocalSearch.query === localQueryKey(args.query as string)
-            ? lastLocalSearch.media : undefined) ?? await findLocalMedia({ query: args.query as string, kind: 'all' }, generation)
-          if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || generation !== memoryTurnGeneration) return stale()
+            ? lastLocalSearch.media : undefined) ?? await findLocalMedia({ query: args.query as string, kind: 'all' }, generation, job)
+          if (!currentLookup(job, generation)) return stale()
           if (media.status !== 'accepted') return { outcome: media.status, code: 'media_discovery_unavailable', media, next: 'explain' }
           mediaSearch.remember({ query: args.query as string, kind: 'all' }, media, generation, false)
           if (media.resources.length) return { outcome: 'accepted', code: 'media_discovery_results', media, next: mediaDiscoveryNext(media) }
@@ -941,36 +1017,52 @@ export function createRealtimeSession(
         }
         const youtube = await withWorking(async () => await input.onSearchYoutube?.({ query: args.query as string }, { realtimeSessionId: input.sessionId, sessionGeneration })
           ?? { status: 'failed' as const, code: 'youtube_search_not_configured' as const, videos: [] })
-        if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || generation !== memoryTurnGeneration) return stale()
-        if (youtube.status === 'accepted') { onlineCandidates.clear(); for (const video of youtube.videos) onlineCandidates.add(video.url) }
-        const clue = localSearchClue?.generation === generation ? localSearchClue.text : '', first = youtube.status === 'accepted' ? youtube.videos[0] : undefined
-        onlineAutoPlay = first && matchPlayRequest(clue) ? { generation, request: { action: 'play_youtube',
-          kind: ONLINE_MUSIC_INTENT.test(clue) ? 'music' : 'video', url: first.url, mode: ONLINE_LOOP_INTENT.test(clue) ? 'loop' : 'once' } } : undefined
+        if (!currentLookup(job, generation)) return stale()
+        if (youtube.status === 'accepted') {
+          onlineCandidates.clear()
+          job?.candidates.clear()
+          for (const video of youtube.videos) { onlineCandidates.add(video.url); job?.candidates.add(video.url) }
+        }
+        const clue = job ? job.clue ?? '' : localSearchClue?.generation === generation ? localSearchClue.text : '', first = youtube.status === 'accepted' ? youtube.videos[0] : undefined
+        const fallback: import('../../shared/media-skill').MediaSkillRequest | undefined = first && matchPlayRequest(clue) ? { action: 'play_youtube',
+          kind: ONLINE_MUSIC_INTENT.test(clue) ? 'music' : 'video', url: first.url, mode: ONLINE_LOOP_INTENT.test(clue) ? 'loop' : 'once' } : undefined
+        if (job) {
+          job.fallback = fallback
+          // Another conversation may prevent the provider from continuing the
+          // original delegation. Only an explicit play request has a fallback.
+          if (fallback) schedulePlayback(job, 12000)
+        } else onlineAutoPlay = fallback ? { generation, request: fallback } : undefined
         return { outcome: youtube.status, youtube }
       },
       play_youtube: async args => {
-        const generation = memoryTurnGeneration
+        const job = chatWork?.media
+        const generation = job?.turn ?? memoryTurnGeneration
         onlineAutoPlay = undefined
         if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || !input.onMediaRequest) return 'ignored'
+        if (job?.lookupStarted && !job.candidates.has(args.url as string)) {
+          liveReport('live_task_invalid_selection')
+          return 'ignored'
+        }
         const restriction = onlineCandidates.has(args.url as string) ? undefined : await onlineMediaRestriction()
-        if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || generation !== memoryTurnGeneration) return 'ignored'
+        if (!currentLookup(job, generation)) return 'ignored'
         if (restriction) {
           emitMetadata(input, 'realtime_observer_event', 'info', restriction, sessionGeneration, createdAt)
           return { outcome: 'rejected', code: restriction }
         }
-        return requestMedia({ action: 'play_youtube', kind: args.kind as 'video' | 'music', url: args.url as string,
-          mode: args.mode as 'once' | 'loop' })
+        return playSelected({ action: 'play_youtube', kind: args.kind as 'video' | 'music', url: args.url as string,
+          mode: args.mode as 'once' | 'loop' }, job)
       },
       play_media: async args => {
         if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || !input.onMediaRequest) return 'ignored'
-        const generation = memoryTurnGeneration
+        const job = chatWork?.media
+        const generation = job?.turn ?? memoryTurnGeneration
         const selection = mediaSearch.selection(args.kind as string, args.assetId as string, generation)
         if (selection !== 'ready') {
           emitMetadata(input, 'realtime_observer_event', 'info', 'media_selection_required', sessionGeneration, createdAt)
           return { outcome: 'rejected', code: 'media_selection_required', next: selection === 'clarify' ? 'ask' : 'find_media' }
         }
-        const result = await requestMedia({ action: 'play', kind: args.kind as import('../../shared/media-skill').LocalMediaKind, assetId: args.assetId as string,
-          mode: args.mode as 'once' | 'loop' })
+        const result = await playSelected({ action: 'play', kind: args.kind as import('../../shared/media-skill').LocalMediaKind, assetId: args.assetId as string,
+          mode: args.mode as 'once' | 'loop' }, job)
         if (result === 'accepted') mediaSearch.played(args.kind as string, args.assetId as string, generation)
         return result
       },
@@ -1004,7 +1096,7 @@ export function createRealtimeSession(
     }
     // Preamble diagnostics for both agents' tools.
     const onToolInvocation = (name: string) => {
-      if (!mediaToolNames.has(name)) mediaSearch.clear()
+      if (!mediaToolNames.has(name) && !chatWork?.media) mediaSearch.clear()
       const preamble = modelAudioResponses.has(toolCallResponse) || spokenResponses.has(toolCallResponse) ? 'yes' : 'no'
       return (outcome: import('../../shared/realtime-tools').ToolOutcome) => {
         const known = OBSERVED_TOOL_NAMES.find(value => value === name)
@@ -1019,8 +1111,9 @@ export function createRealtimeSession(
     })
     liveTools = tools
     conversationAgent = agent
+    studioLiveTools = bindRealtimeTools(studioSpecs, toolHandlers, onToolFailure, onToolInvocation)
     studioAgent = studioSpecs.length ? new agentConstructor({ name: 'magic-mirror-portrait-studio', instructions: studioInstructions,
-      tools: bindRealtimeTools(studioSpecs, toolHandlers, onToolFailure, onToolInvocation) }) : undefined
+      tools: usesLive ? [] : studioLiveTools }) : undefined
     const sessionOptions = {
       transport,
       model: usesLive ? LIVE_CONFIG.cueModel : input.snapshot.realtimeDialogue,
@@ -1037,7 +1130,7 @@ export function createRealtimeSession(
               languages: [...REALTIME_PROMPTS.transcription.languages],
               prompt: REALTIME_PROMPTS.transcription.prompt,
               keywords: [...new Set([input.avatar?.wakePhrase ?? DEFAULT_WAKE_PHRASE,
-                input.avatar?.sleepPhrase ?? LEGACY_SLEEP_PHRASE, cloudSearchPhrase, ...(input.avatar?.spellPhrases ?? [])])],
+                input.avatar?.sleepPhrase ?? LEGACY_SLEEP_PHRASE, cloudSearchPhrase, ...developerCommands, ...(input.avatar?.spellPhrases ?? [])])],
               ...(REALTIME_PROMPTS.transcription.delayModels.includes(input.snapshot.inputTranscription) ? { delay: REALTIME_PROMPTS.transcription.delay } : {}),
             },
             turnDetection: usesLive ? { ...turnDetection, createResponse: false } : turnDetection,
@@ -1090,7 +1183,7 @@ export function createRealtimeSession(
       if (closed) return
       if (started && studioStep) queueStudioStep(studioStep, undefined, false, input.avatar!.experience!.studio.startScript)
       else if (started) speak(input.avatar!.experience!.studio.startScript, completed => { if (completed) askStudioFirstStep(studioStarts) })
-      else { setStudioCapturePaused(false); speak(input.wakeGreeting ?? '') }
+      else { if (usesLive) void resumeChat(); setStudioCapturePaused(false); speak(input.wakeGreeting ?? '') }
     })
   }
   const scheduleGreeting = () => {
@@ -1273,7 +1366,7 @@ export function createRealtimeSession(
   const closeLegacySession = (): void => {
     if (closed) return
     closed = true
-    void live?.close()
+    void closeLive()
     clearTimeout(sleepWatchdog)
     setStudioCapturePaused(false)
     clearCommandCandidate()
@@ -1448,7 +1541,7 @@ export function createRealtimeSession(
             memoryResponses.set(memoryResponseId, memoryLatestItem)
             audioResponseInputs.set(memoryResponseId, memoryLatestItem)
             if (audioResponseInputs.size > 128) audioResponseInputs.delete(audioResponseInputs.keys().next().value!)
-            if (studioActive) rememberStudioTurn(memoryLatestItem)
+            if (studioActive) { rememberStudioTurn(memoryLatestItem); memoryInput('control', memoryLatestItem) }
           }
         } else {
           activeMemoryResponses.delete(memoryResponseId)
@@ -1668,8 +1761,10 @@ export function createRealtimeSession(
       clearCommandCandidate()
       committedCommandItem = ''
       commandTurnOwned = false
-      workingEpoch++
-      if (workingCount) { workingCount = 0; notifyAudioActivity('tool_finished') }
+      if (!chatWork?.busy) {
+        workingEpoch++
+        if (workingCount) { workingCount = 0; notifyAudioActivity('tool_finished') }
+      }
       if (mediaPlaybackActive) return
       const itemId = readProperty(event, 'item_id')
       memoryDialogue.speech(typeof itemId === 'string' ? itemId : '')
@@ -1678,12 +1773,12 @@ export function createRealtimeSession(
         pendingQuestion = undefined; questionToolEnded = false
       }
       memoryTurnGeneration++
-      mediaSearch.expire(memoryTurnGeneration)
+      if (!chatWork?.media) mediaSearch.expire(memoryTurnGeneration)
       memoryLatestItem = typeof itemId === 'string' ? itemId : ''
       memoryInput('speech', memoryLatestItem)
       if (imageConsent) { commandTurnOwned = true; memoryInput('control', memoryLatestItem) }
       cancelPendingGreeting('wake_greeting_cancelled_visitor_speech')
-      if (studioActive) rememberStudioTurn(memoryLatestItem)
+      if (studioActive) { rememberStudioTurn(memoryLatestItem); memoryInput('control', memoryLatestItem) }
       visitorSpeaking = true
       live?.visitorStarted()
       // The Live model handles overlap. A listening acknowledgment must not cut the voice graph.
@@ -1694,6 +1789,7 @@ export function createRealtimeSession(
       if (ignoreStudioInput(event)) return
       if (mediaPlaybackActive) return
       visitorSpeaking = false
+      live?.visitorStopped()
       // The server normally answers this turn itself; let its response start first.
       speechSettledAt = Date.now() + 1500
       if (studioActive && studioStep) {
@@ -1745,7 +1841,7 @@ export function createRealtimeSession(
           if (suppressedResponses.size > 128) suppressedResponses.delete(suppressedResponses.values().next().value!)
         }
         commandTurnOwned = true
-        live?.reset()
+        interruptCommandTurn()
         notifyAudioActivity('interrupted')
         // Do not send a premature response.cancel when generation has not begun.
         if (commandCandidate.resumeNeeded) {
@@ -1784,6 +1880,20 @@ export function createRealtimeSession(
       }
       finalCommandInputs.add(itemId)
       if (finalCommandInputs.size > 128) finalCommandInputs.delete(finalCommandInputs.values().next().value!)
+      const developerCommand = developerKeys.length ? developerKeys.indexOf(spokenCommandKey(transcript)) : -1
+      if (developerCommand !== -1) {
+        memoryInput('control', itemId)
+        if (closed || returnToDormantPending || studioActive || mediaPlaybackActive || memoryLatestItem !== itemId) {
+          emitMetadata(input, 'realtime_observer_event', 'info', 'developer_command_stale', sessionGeneration, createdAt)
+          return
+        }
+        commandTurnOwned = true
+        interruptCommandTurn()
+        notifyAudioActivity('interrupted')
+        void Promise.resolve(session.interrupt()).catch(() => emitMetadata(input, 'realtime_observer_event', 'degraded', 'tool_execution_failed', sessionGeneration, createdAt))
+        input.onDeveloperMode?.(developerCommand === 0, { realtimeSessionId: input.sessionId, sessionGeneration })
+        return
+      }
       if (imageConsent && (!memoryLatestItem || memoryLatestItem === itemId)) {
         const consent = imageConsent
         commandTurnOwned = true; memoryInput('control', itemId)
@@ -1820,12 +1930,28 @@ export function createRealtimeSession(
       } else if (partialCommandItem === itemId) { partialCommandItem = ''; partialCommandText = '' }
       if (isSpellAttempt(transcript) && (!memoryLatestItem || memoryLatestItem === itemId)) {
         commandTurnOwned = true
-        live?.reset()
+        interruptCommandTurn()
         notifyAudioActivity('interrupted')
         void Promise.resolve(session.interrupt()).catch(() => emitMetadata(input, 'realtime_observer_event', 'degraded', 'tool_execution_failed', sessionGeneration, createdAt))
       }
       const wakeMatched = spokenCommandKey(transcript) === spokenCommandKey(input.avatar?.wakePhrase ?? DEFAULT_WAKE_PHRASE)
       const mediaStopMatched = REALTIME_PROMPTS.mediaStopPhrases.some(phrase => spokenCommandKey(transcript) === spokenCommandKey(phrase))
+      if (chatWork && !studioActive && !commandTurnOwned && itemId === memoryLatestItem) {
+        if (spokenCommandKey(transcript) === spokenCommandKey(input.avatar?.sleepPhrase ?? LEGACY_SLEEP_PHRASE))
+          sleepTurn = memoryTurnGeneration
+        if (mediaStopMatched && chatWork.media && !mediaPlaybackActive) {
+          commandTurnOwned = true
+          memoryInput('control', itemId)
+          const job = chatWork.media
+          chatWork.finish(job)
+          onlineCandidates.clear()
+          mediaSearch.clear()
+          chatLive?.context(LIVE_PROMPTS.mediaStopped)
+          liveReport('live_task_stopped')
+          if (job.submitted) void requestMedia({ action: 'stop' }).catch(() => liveReport('tool_execution_failed'))
+          return
+        }
+      }
       if (mediaPlaybackActive) emitMetadata(input, 'realtime_observer_event', 'info',
         wakeMatched ? 'media_wake_matched' : 'media_wake_not_matched', sessionGeneration, createdAt)
       if (mediaPlaybackActive && input.onMediaRequest && (wakeMatched || mediaStopMatched)) {
@@ -1842,8 +1968,10 @@ export function createRealtimeSession(
         return
       }
       if (mediaInput) return
-      if (!commandTurnOwned && (!memoryLatestItem || memoryLatestItem === itemId)) {
-        const searchPhrase = matchSearchPhrase(transcript, cloudSearchPhrase)
+      if (!studioActive && !studioTurnItems.has(itemId) && !commandTurnOwned && (!memoryLatestItem || memoryLatestItem === itemId)) {
+        const youtube = matchYoutubePhrase(transcript)
+        const searchPhrase = youtube ?? matchSearchPhrase(transcript, cloudSearchPhrase)
+        youtubeTurns = youtube ? (youtube === 'alone' ? 2 : 1) : searchPhrase ? 0 : Math.max(0, youtubeTurns - 1)
         if (searchPhrase) {
           onlineTurns = searchPhrase === 'alone' ? 2 : 1
           memoryInput('control', itemId)
@@ -1877,13 +2005,28 @@ export function createRealtimeSession(
         if (classified) await classified
         if (closed) return
         const current = !memoryLatestItem || memoryLatestItem === itemId
-        if (magic || commandTurnOwned && current) await input.onMemoryInput?.('control', itemId, '', { realtimeSessionId: input.sessionId, sessionGeneration })
+        if (magic || studioTurnItems.has(itemId) || commandTurnOwned && current) await input.onMemoryInput?.('control', itemId, '', { realtimeSessionId: input.sessionId, sessionGeneration })
         const result = await input.onMemoryInput?.('complete', itemId, transcript, { realtimeSessionId: input.sessionId, sessionGeneration })
         if (!closed && result && !commandTurnOwned) void memoryDialogue.answer(itemId, result)
         memoryInputRevision++
         for (const done of memoryInputWaiters) done()
         return result
       }).catch(() => emitMetadata(input, 'realtime_observer_event', 'degraded', 'tool_execution_failed', sessionGeneration, createdAt))
+      if (chatWork && !studioActive && memoryLatestItem === itemId) {
+        const origin = mediaOrigin()
+        void memoryInputQueue.then(() => {
+          if (!closed && !studioActive && !commandTurnOwned && memoryLatestItem === origin.item && !memoryResetPending)
+            chatWork.confirmed(origin)
+        })
+      }
+      if (studioLive && studioStep && studioListeningStep === studioStep.id && studioTurnItems.has(itemId)
+        && ['name', 'confirm', 'question', 'reveal'].includes(studioStep.phase)) {
+        const owner = studioLive, step = studioStep.id, turn = memoryTurnGeneration
+        const pending = () => live === owner && liveListening(true) && studioListeningStep === step && studioStep?.id === step
+          && memoryLatestItem === itemId && turn === memoryTurnGeneration && turn !== studioReplyTurn
+          && !commandTurnOwned && !studioIgnoredInputs.has(itemId)
+        void memoryInputQueue.then(() => { if (pending()) owner.studioReply(transcript, pending) })
+      }
       if (revisedCandidate) void memoryInputQueue.then(() => {
         if (commandCandidate !== revisedCandidate) return
         live?.visitorStarted()
@@ -2028,7 +2171,24 @@ export function createRealtimeSession(
     createdAt,
   )
 
-  function finishOnlineRequest() {
+  function schedulePlayback(job: MediaWork, delay: number) {
+    chatWork?.schedule(job, delay, request => {
+      if (!input.onMediaRequest || !currentLookup(job, job.turn)) {
+        liveReport('media_online_autoplay_skipped')
+        chatWork?.finish(job)
+        return
+      }
+      liveReport('mode' in request && request.mode === 'loop' ? 'media_online_autoplay_loop' : 'media_online_autoplay')
+      void playSelected(request, job).catch(() => liveReport('tool_execution_failed'))
+    })
+  }
+  function finishOnlineRequest(turn?: number) {
+    if (chatWork) {
+      const job = chatWork.media
+      if (job && job.turn === turn && job.fallback) schedulePlayback(job, 400)
+      return
+    }
+    live?.endLookup()
     if (!onlineAutoPlay || onlineAutoPlay.generation !== memoryTurnGeneration) return
     const pending = onlineAutoPlay
     onlineAutoPlay = undefined
@@ -2044,16 +2204,28 @@ export function createRealtimeSession(
   function liveReport(reason: string) {
     const safe = REALTIME_METADATA_REASONS.find(value => value === reason)
       ?? (reason.startsWith('live_delegation_') ? 'live_delegation_failed' : 'live_exchange_failed')
-    emitMetadata(input, 'realtime_observer_event', ['live_ready', 'live_output_started', 'live_output_stopped'].includes(safe)
+    emitMetadata(input, 'realtime_observer_event', ['live_ready', 'live_output_started', 'live_output_stopped',
+      'live_task_stopped', 'media_online_autoplay_loop', 'media_online_autoplay'].includes(safe)
       ? 'success' : 'degraded', safe, sessionGeneration, createdAt)
   }
-  function liveListening() {
+  function liveListening(studio: boolean) {
     return !closed && !memoryTransportClosed && !memoryResetPending && !pendingQuestion && !memoryDialogue.active
-      && !studioActive && !studioCapturePaused && !imageConsent && !mediaPlaybackActive && !returnToDormantPending && !farewellRequested
+      && studio === studioActive && (!studio || !!studioStep && !studioStepSpeaking && studioStep.phase !== 'keepsake')
+      && !studioCapturePaused && !imageConsent && !mediaPlaybackActive && !returnToDormantPending && !farewellRequested
   }
-  async function invokeLive(name: string, args: string) {
-    const item = memoryLatestItem, generation = memoryTurnGeneration
-    const tool = liveTools.find(t => t.name === name)
+  function interruptCommandTurn() {
+    // A command prefix from another speaker must not retire an earlier
+    // delegation. The command turn itself remains ineligible for tools.
+    if (chatWork?.media && chatWork.media.turn !== memoryTurnGeneration) live?.interrupt()
+    else live?.reset()
+  }
+  async function invokeLive(owner: ReturnType<typeof createLiveSession>, studio: boolean, name: string, args: string, turn?: number) {
+    const step = studioStep?.id
+    const generation = turn ?? memoryTurnGeneration
+    const work = studio ? undefined : chatWork
+    const original = work?.media
+    const item = original?.turn === generation ? original.item : memoryLatestItem
+    const tool = (studio ? studioLiveTools : liveTools).find(t => t.name === name)
     if (!tool) { liveReport('live_tool_unavailable'); return { status: 'rejected', code: 'tool_unavailable' } }
     // Live can delegate before the independent final transcript. Keep effects
     // behind command classification and the same visitor/session ownership checks.
@@ -2063,12 +2235,46 @@ export function createRealtimeSession(
       memoryInputWaiters.add(done)
     })
     await memoryInputQueue
-    if (!item || !finalCommandInputs.has(item) || !liveListening() || commandTurnOwned || generation !== memoryTurnGeneration) {
+    if (!item || !finalCommandInputs.has(item) || owner !== live || !liveListening(studio) || commandTurnOwned
+      || generation !== memoryTurnGeneration && !work?.preserves(generation, name)
+      || studio && (!studioTurnItems.has(item) || studioIgnoredInputs.has(item) || studioStep?.id !== step || studioReplyTurn === generation)) {
       liveReport('live_tool_stale')
       return { status: 'ignored', code: 'tool_unavailable' }
     }
+    const lookup = name === 'find_media' || name === 'search_youtube'
+    if (work) {
+      const job = work.media
+      const sleep = sleepToolNames.has(name) && generation === sleepTurn
+      // Without speaker attribution we cannot grant another voice the right
+      // to replace an active effect, request a photo, or change identity.
+      if (!sleep && (work.competing(generation) || work.busy && !(mediaAction(name) && job?.turn === generation))) {
+        liveReport('live_task_busy')
+        return backgroundResult({ status: 'ignored', code: 'tool_unavailable' })
+      }
+      if (sleep) work.reset()
+      if (mediaAction(name)) {
+        const active = job ?? work.acquire(mediaOrigin())
+        if (!active || active.turn !== generation || active.dispatching
+          || lookup && generation !== memoryTurnGeneration && active.candidates.size > 0) {
+          liveReport('live_tool_stale')
+          return backgroundResult({ status: 'ignored', code: 'tool_unavailable' })
+        }
+        if (lookup) {
+          if (!active.lookupStarted) owner.context(LIVE_PROMPTS.mediaPending)
+          work.lookup(active)
+        }
+      }
+    }
+    if (studio) studioReplyTurn = generation
     if (sleepToolNames.has(name) || mediaToolNames.has(name) || studioToolNames.has(name) || imageHandlers.has(name)) memoryInput('control', item)
-    const result = await tool.invoke(new RunContext(), args)
+    if (lookup && generation === memoryTurnGeneration) live?.beginLookup(replyLanguage === 'english' ? LIVE_PROMPTS.lookingEn : LIVE_PROMPTS.lookingZh)
+    else if (!work?.media || work.media.turn === generation) live?.endLookup()
+    let result: unknown
+    try { result = await tool.invoke(new RunContext(), args) }
+    finally {
+      // A positive online play request still needs Astra to select a result.
+      if (lookup && generation === memoryTurnGeneration && onlineAutoPlay?.generation !== generation && !work?.media?.fallback) live?.endLookup()
+    }
     toolEnded(tool)
     // The delegation itself carries the language choice. Appending a separate
     // instruction can race the follow-up and the end of a short visit.
@@ -2077,27 +2283,49 @@ export function createRealtimeSession(
     }
     return result
   }
-  function makeLive() {
+  function makeLive(studio: boolean) {
     if (!input.openLiveSession || !input.attachLive) throw Error('live_transport_unavailable')
-    return (dependencies?.createLive ?? createLiveSession)({
-      identity: studioIdentity(), avatar: promptAvatar, tools: toolSpecs, voice: input.snapshot.voice,
+    const owner: ReturnType<typeof createLiveSession> = (dependencies?.createLive ?? createLiveSession)({
+      studio, identity: studioIdentity(), avatar: promptAvatar, tools: studio ? studioSpecs : toolSpecs, voice: input.snapshot.voice,
       stream: input.mediaStream, open: input.openLiveSession, output: input.attachLive,
-      listen: liveListening, audible: () => liveListening() && !commandTurnOwned && !cues.size && !speechScripts.size
-        && !activeMemoryResponses.size && !memoryAudioResponses.size && greetingState !== 'pending',
-      invoke: invokeLive, report: liveReport, finalized: finishOnlineRequest, visitorTurn: () => memoryTurnGeneration,
+      listen: () => live === owner && liveListening(studio),
+      audible: () => live === owner && (studio && !!studioComment || liveListening(studio) && !commandTurnOwned
+        && (!studio || studioStep?.phase === 'painting' || studioStep?.phase === 'revising'))
+        && !cues.size && !speechScripts.size && !activeMemoryResponses.size && !memoryAudioResponses.size && greetingState !== 'pending',
+      invoke: (name, args, turn) => invokeLive(owner, studio, name, args, turn), report: liveReport,
+      task: studio || !chatWork ? undefined : {
+        begin(turn) {
+          if (owner !== live || !liveListening(false) || commandTurnOwned || turn !== memoryTurnGeneration) return
+          chatWork.begin(turn)
+          if (finalCommandInputs.has(memoryLatestItem)) chatWork.confirmed(mediaOrigin())
+        },
+        preserves: (turn, name) => owner === live && chatWork.preserves(turn, name),
+        end(turn) {
+          const job = chatWork.media
+          if (job && job.turn === turn && !job.fallback && !job.dispatching) {
+            chatWork.finish(job)
+            if (job.lookupStarted) owner.context(LIVE_PROMPTS.mediaEnded)
+          }
+        },
+      },
+      finalized: studio ? undefined : finishOnlineRequest, visitorTurn: () => memoryTurnGeneration,
       disconnected: () => { if (!closed && !memoryTransportClosed) reportFailure(readyEmitted ? 'active_disconnect' : 'connect',
         'realtime_disconnect', 'failed', 'cause=transport_disconnected') },
       speaking(active) {
-        if (closed) return
+        if (closed || live !== owner) return
+        if (studio && studioComment) {
+          if (active) studioComment.started = true
+          else if (studioComment.started) studioComment.finish(true)
+        }
         if (active) {
-          liveSpokeFor = memoryLatestItem
+          liveSpokeFor = studio ? '' : memoryLatestItem
           liveReport('live_output_started')
           notifyAudioActivity('output_started')
         } else {
           liveReport('live_output_stopped')
           if (liveSpokeFor && liveSpokeFor === memoryLatestItem && !commandTurnOwned && !visitorSpeaking) {
             memoryInput('settled', liveSpokeFor)
-            mediaSearch.endReply(memoryTurnGeneration)
+            if (!chatWork?.media) mediaSearch.endReply(memoryTurnGeneration)
           }
           liveSpokeFor = ''
           if (!memoryAudioResponses.size && !cues.size) {
@@ -2108,6 +2336,24 @@ export function createRealtimeSession(
         }
       },
     })
+    return owner
+  }
+  async function resumeChat() {
+    if (!usesLive || closed || studioActive) return
+    const prior = studioLive
+    studioLive = undefined
+    live = chatLive
+    const draining = prior?.close()
+    if (!chatLive) {
+      try {
+        live = chatLive = makeLive(false)
+        await live.connect()
+      } catch {
+        if (!closed) reportFailure('active_disconnect', 'realtime_disconnect', 'failed', 'cause=transport_disconnected')
+      }
+    }
+    await draining
+    live?.sync()
   }
   async function connectOnce(): Promise<void> {
     if (closed) throw new RealtimeSessionAdapterError('session_closed')
@@ -2137,7 +2383,10 @@ export function createRealtimeSession(
       // No post-wake audio may generate an ordinary reply before Main supplies
       // the Studio opening/name sequence. Keep ownership of the existing track.
       if (studioDefaultMode) setStudioCapturePaused(true, false)
-      if (usesLive) live = makeLive()
+      if (usesLive) {
+        if (studioDefaultMode) live = studioLive = makeLive(true)
+        else live = chatLive = makeLive(false)
+      }
       await Promise.all([session.connect({ apiKey: clientSecret }), live?.connect()])
       if (closed) {
         // Stop may run while the SDK is still establishing its transport.
@@ -2164,7 +2413,7 @@ export function createRealtimeSession(
             if (!sender) throw new Error('audio_sender_unavailable')
             if (studioCapturePaused) { studioMutedTracks.set(track, track.enabled); track.enabled = false }
             await sender.replaceTrack(track)
-            await live?.replaceTrack(track)
+            await Promise.all([studioLive?.replaceTrack(track), chatLive?.replaceTrack(track)])
           },
           onStatus: reason => emitMetadata(input, 'realtime_observer_event',
             reason === 'microphone_recovery_ready' ? 'success' : 'degraded', reason, sessionGeneration, createdAt),
@@ -2177,7 +2426,7 @@ export function createRealtimeSession(
       if (!closed && studioDefaultSettle) studioDefaultTimer = setTimeout(() => settleStudioDefault(false), 10000)
       if (!closed) scheduleGreeting()
     } catch (error: unknown) {
-      void live?.close()
+      void closeLive()
       latestConnectFailureToken ??= classifyConnectFailure(error)
       if (!closed && !failureReported) {
         reportFailure(
@@ -2216,7 +2465,7 @@ export function createRealtimeSession(
     if (closePromise !== null) return closePromise
     cancelPendingGreeting('wake_greeting_cancelled_close')
     closed = true
-    const liveClosed = live?.close()
+    const liveClosed = closeLive()
     mediaSearch.reset(); lastLocalSearch = undefined; localSearchClue = undefined
     setStudioCapturePaused(false)
     studioStepAbort.abort()
@@ -2387,7 +2636,7 @@ export function createRealtimeSession(
   function sendMediaTurnDetection(active: boolean): void {
     // Preserve the configured VAD and one mic owner, but prevent model replies.
     transport.sendEvent({ type: 'session.update', session: { type: 'realtime', audio: { input: { turn_detection: {
-      type: turnDetection.type, create_response: !active && (!usesLive || studioActive), interrupt_response: true,
+      type: turnDetection.type, create_response: !active && !usesLive, interrupt_response: true,
       ...(turnDetection.eagerness ? { eagerness: turnDetection.eagerness } : {}),
       ...(turnDetection.threshold !== undefined ? { threshold: turnDetection.threshold,
         prefix_padding_ms: turnDetection.prefixPaddingMs, silence_duration_ms: turnDetection.silenceDurationMs } : {}),
@@ -2405,8 +2654,9 @@ export function createRealtimeSession(
         studioMutedTracks.clear()
       }
     }
+    if (changed) live?.sync()
     if (notify && !closed && (changed || paused)) transport.sendEvent({ type: 'session.update', session: { type: 'realtime', audio: { input: { turn_detection: {
-      ...wireTurnDetection, create_response: !paused && !mediaPlaybackActive && (!usesLive || studioActive), interrupt_response: !paused,
+      ...wireTurnDetection, create_response: !paused && !mediaPlaybackActive && !usesLive, interrupt_response: !paused,
     } } } } })
   }
   function ignoreStudioInput(event: unknown): boolean {
@@ -2431,7 +2681,7 @@ export function createRealtimeSession(
   function setMediaPlayback(active: boolean): void {
     if (closed || mediaPlaybackActive === active) return
     mediaPlaybackActive = active
-    if (active) live?.reset()
+    if (active) { chatWork?.reset(); live?.reset() }
     live?.sync()
     if (active) mediaSearch.clear()
     if (active) void imageRequest({ action: 'dismiss' })
@@ -2567,18 +2817,29 @@ export function createRealtimeSession(
           if (!closed) emitMetadata(input, 'realtime_observer_event', 'degraded', 'studio_identity_question_pending', sessionGeneration, createdAt)
           return false
         }
+        chatWork?.reset()
         studioActive = true
-        live?.reset()
+        chatLive?.sync()
         // A new visit begins with the default language, independently of prior conversation.
         if (replyLanguage !== 'chinese') { replyLanguage = 'chinese'; memoryDialogue.setReplyLanguage(replyLanguage) }
         studioStarts++
         studioEnteredInputs = visitorInputs
         const swap = studioAgentSwap.then(() => updateAgent(studioAgent!))
         studioAgentSwap = swap.catch(() => undefined)
-        try { await swap; if (usesLive && !studioCapturePaused) sendMediaTurnDetection(mediaPlaybackActive); if (mediaPlaybackActive) restoreSessionState(false); return !closed } catch {
+        try {
+          await swap
+          if (closed) return false
+          if (usesLive && !studioLive) {
+            live = studioLive = makeLive(true)
+            await live.connect()
+          }
+          if (mediaPlaybackActive) restoreSessionState(false)
+          return !closed
+        } catch {
           emitMetadata(input, 'realtime_observer_event', 'failed', 'studio_agent_swap_failed', sessionGeneration, createdAt)
           // Restore the conversation agent; later turns must not stay control turns.
           studioActive = false
+          if (usesLive && !studioDefaultSettle) await resumeChat()
           studioAgentSwap = studioAgentSwap.then(() => updateAgent(conversationAgent!)).catch(() => undefined)
           await studioAgentSwap
           restoreSessionState()
@@ -2588,10 +2849,11 @@ export function createRealtimeSession(
     })()
     return studioEnter
   }
-  async function exitStudio(): Promise<void> {
+  async function exitStudio(ending = false): Promise<void> {
     if (studioEnter) await studioEnter
     if (closed || !studioActive || !conversationAgent) return
     studioActive = false
+    studioLive?.sync()
     studioListeningStep = undefined
     setStudioCapturePaused(false)
     studioStepAbort.abort(); studioStep = undefined; studioStepSpeaking = false; studioResumeStep = undefined; studioRevisionAnnounced = false
@@ -2599,7 +2861,7 @@ export function createRealtimeSession(
     studioAgentSwap = swap.catch(() => undefined)
     try { await swap } catch { emitMetadata(input, 'realtime_observer_event', 'failed', 'studio_agent_swap_failed', sessionGeneration, createdAt) }
     restoreSessionState()
-    live?.sync()
+    if (!ending) await resumeChat()
     transport.sendEvent({ type: 'session.update', session: { type: 'realtime', tool_choice: 'auto' } })
     // The name and answers leave the Realtime history once the studio closes (R5).
     whenIdle(() => { cleanupStudioItems(); return false }, 30000)
@@ -2638,6 +2900,25 @@ export function createRealtimeSession(
       return false
     }
   }
+  // Only this short reaction opens the Live voice gate during a structured step.
+  // Start the scripted question after actual playback, never on text completion.
+  function reactToAnswer(owner: ReturnType<typeof createLiveSession>, instructions: string, signal: AbortSignal) {
+    return new Promise<boolean>(resolve => {
+      const cancel = () => finish(false)
+      const timer = setTimeout(cancel, 12000)
+      function finish(spoken: boolean) {
+        if (studioComment?.finish !== finish) return
+        studioComment = undefined
+        clearTimeout(timer)
+        signal.removeEventListener('abort', cancel)
+        resolve(spoken)
+      }
+      studioComment = { started: false, finish }
+      signal.addEventListener('abort', cancel, { once: true })
+      owner.context(instructions)
+      owner.context(LIVE_PROMPTS.studioReaction, 'session.instructions.append')
+    })
+  }
   /** Main advances the state; one cancellable speech sequence performs that step. */
   function queueStudioStep(step: StudioStep, _guidance?: string, preempt = false, opening?: string): void {
     if (closed || !studioActive) return
@@ -2652,12 +2933,14 @@ export function createRealtimeSession(
     studioStepBeforeQuestion = !!opening || !!step.comment || !!step.silent; studioResumeStep = undefined
     // Required structured turns cannot silently become an unrecorded chat reply.
     // Clarification/repetition has its own non-recording tool; painting stays conversational.
-    transport.sendEvent({ type: 'session.update', session: { type: 'realtime', tool_choice:
+    if (!usesLive) transport.sendEvent({ type: 'session.update', session: { type: 'realtime', tool_choice:
       ['name', 'confirm', 'question', 'reveal'].includes(step.phase) ? 'required' : 'auto' } })
     studioFirstStepPending = false
     const run = studioStarts
     const current = () => !closed && !controller.signal.aborted && studioActive && studioStarts === run && studioStep?.id === step.id
-    noteStudioFirstStep(renderStudioText(PORTRAIT_STUDIO.journey.context, { phase: step.phase, guidance: step.guidance }))
+    const guidance = renderStudioText(PORTRAIT_STUDIO.journey.context, { phase: step.phase, guidance: step.guidance })
+    noteStudioFirstStep(guidance)
+    if (step.phase !== 'keepsake') studioLive?.studioStep(guidance, step.phase, step.silent)
     studioFirstStepPending = false
     const say = (text: string, stage: string) => new Promise<boolean>(resolve => {
       if (!current()) { resolve(false); return }
@@ -2681,7 +2964,8 @@ export function createRealtimeSession(
         if (step.silent && !await line(PORTRAIT_STUDIO.journey[step.language].silence, 'silence')) return
         if (step.comment) {
           const instructions = buildStudioCommentPrompt(promptAvatar, step.comment, step.language)
-          const completed = await new Promise<boolean>(resolve => queueSpeechResponse({ conversation: 'none', tool_choice: 'none', input: [], instructions }, controller.signal, resolve, { mirror_studio: 'comment', mirror_studio_step: step.id }))
+          const completed = studioLive ? await reactToAnswer(studioLive, instructions, controller.signal)
+            : await new Promise<boolean>(resolve => queueSpeechResponse({ conversation: 'none', tool_choice: 'none', input: [], instructions }, controller.signal, resolve, { mirror_studio: 'comment', mirror_studio_step: step.id }))
           if (!current()) return
           if (!completed) emitMetadata(input, 'realtime_observer_event', 'degraded', 'studio_speech_failed', sessionGeneration, createdAt)
         }
@@ -2829,7 +3113,7 @@ export function createRealtimeSession(
       return
     }
     if (event.event === 'keepsake_done') {
-      void exitStudio().then(() => { if (event.afterPortrait === 'farewell') whenIdle(() => requestStudioFarewell(run)) })
+      void exitStudio(event.afterPortrait === 'farewell').then(() => { if (event.afterPortrait === 'farewell') whenIdle(() => requestStudioFarewell(run)) })
       return
     }
     settleStudioDefault(false)
@@ -2839,6 +3123,10 @@ export function createRealtimeSession(
   function imageEvent(event: ImageSkillEvent, identity: StudioEventIdentity): void {
     if (closed || identity.realtimeSessionId !== input.sessionId || identity.sessionGeneration !== sessionGeneration) {
       emitMetadata(input, 'realtime_observer_event', 'info', 'image_event_stale', sessionGeneration, createdAt); return
+    }
+    if (event.event === 'ready' || event.event === 'line' || event.event === 'closed') {
+      if (event.event !== 'closed') imageCompletions++
+      chatWork?.setImage(false)
     }
     if (event.event === 'camera_approved') {
       if (imageRun !== event.id || closed || mediaPlaybackActive || returnToDormantPending || !input.onCameraCapture) return
@@ -2961,7 +3249,7 @@ export function createRealtimeSession(
       cue = queueSpeechResponse(buildSpeechResponse(line, input.avatar.speakingStyle), signal,
         completed => onFinished(completed, completed && sameSpokenQuestion(line, cue?.spoken ?? '')))
     },
-    claimControlTurn: (itemId: string) => { if (!memoryLatestItem || memoryLatestItem === itemId) { commandTurnOwned = true; live?.reset() } },
+    claimControlTurn: (itemId: string) => { if (!memoryLatestItem || memoryLatestItem === itemId) { commandTurnOwned = true; interruptCommandTurn() } },
     onOutputAudioBufferStopped,
     onInputItemCreated,
     onInputTranscriptCompleted,

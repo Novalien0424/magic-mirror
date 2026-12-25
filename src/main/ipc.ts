@@ -16,9 +16,10 @@ import { mediaPhoneticKey } from '../shared/media-phonetics'
 import { parseYoutubeSearchRequest, type YoutubeSearchReply } from '../shared/youtube-search'
 import { youtubeVideoId } from '../shared/youtube-media'
 import { wakeCalibrationCommandSchema } from '../shared/wake-calibration'
-import { parseAvatarSessionSettings } from '../shared/avatar-prompt'
+import { parseAvatarSessionSettings, studioToolSpecs } from '../shared/avatar-prompt'
 import { parseSceneTestScope } from '../shared/scene-test-scope'
 import { canUseAvatarAction, canUseAvatarResource, parseAvatarModelReference } from '../shared/avatar-profiles'
+import type { CameraSnapshot } from '../shared/camera-tracking'
 import { parsePresentation } from '../shared/presentation'
 import { parseAvatarLibraryLabelRequest } from '../shared/avatar-library'
 import { isAudioDeviceState, parseAudioPreferences } from '../shared/audio-devices'
@@ -55,6 +56,7 @@ import type {
   RealtimeRuntimeOutcomeOperation,
   RealtimeRuntimeOutcomeReport,
   RealtimeRuntimeOutcomeStatus,
+  RealtimeSessionIdentity,
   RealtimeFailureReport,
   RealtimeRendererMetadataKind,
   RealtimeRendererMetadataReport,
@@ -101,6 +103,7 @@ export const MIRROR_IPC_CHANNELS: MirrorChannelMap = Object.freeze({
   mediaSkill: 'mirror:media-skill',
   findMedia: 'mirror:find-media',
   searchYoutube: 'mirror:search-youtube',
+  readDeveloperFrame: 'mirror:read-developer-frame',
   getSceneCatalog: 'mirror:get-scene-catalog',
   triggerScene: 'mirror:trigger-scene',
   stopScene: 'mirror:stop-scene',
@@ -181,9 +184,9 @@ export interface RegisterIpcHandlersOptions {
   /** Release (true) or restore (false) the Dormant wake microphone around an online song. */
   readonly mediaWakeMicrophone?: (released: boolean) => unknown | PromiseLike<unknown>
   readonly searchYoutube?: import('./avatar/youtube-search').YoutubeSearch
-  readonly captureCamera?: () => Promise<import('../shared/camera-tracking').CameraSnapshot | null>
+  readonly captureCamera?: () => Promise<CameraSnapshot | null>
   /** Fits a camera question's picture to the Realtime connection; null when it cannot fit. */
-  readonly fitCameraQuestionImage?: (frame: import('../shared/camera-tracking').CameraSnapshot) => import('../shared/camera-tracking').CameraSnapshot | null
+  readonly fitCameraQuestionImage?: (frame: CameraSnapshot) => CameraSnapshot | null
   readonly mediaFolders?: (request: MediaFolderCommand) => Promise<MediaFoldersView>
   readonly getFolderMedia?: (avatarId: string) => FolderMediaEntry[]
   /** Copies linked-folder media for local playback; false when it cannot be read in time. */
@@ -214,6 +217,7 @@ export interface RegisterIpcHandlersOptions {
     readonly noteSceneActivity?: BootRuntime['noteSceneActivity']
     readonly noteRealtimeActivity?: BootRuntime['noteRealtimeActivity']
     readonly getPublishedSceneConfigForRuntime?: BootRuntime['getPublishedSceneConfigForRuntime']
+    readonly getMagicWakePhrase?: BootRuntime['getMagicWakePhrase']
     readonly getAvatarSkillsForRuntime?: BootRuntime['getAvatarSkillsForRuntime']
     readonly subscribe?: BootRuntime['subscribe']
   }
@@ -1363,13 +1367,25 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     return config ? catalog?.avatars.find(a => a.id === catalog.activeAvatarId)?.experience ?? defaultExperience() : null
   }
   const sessionKey = () => { const snapshot = runtime.snapshot(); return snapshot.realtimeSessionId ? `${snapshot.realtimeSessionId}:${snapshot.sessionGeneration}` : null }
+  let cameraRequest: { key: string | null; pending: Promise<CameraSnapshot | null> } | undefined
+  const captureCamera = (): Promise<CameraSnapshot | null> => {
+    // A consented still can share the pending USB capture with the local preview.
+    // Keep no completed frame and never share a pending request across sessions.
+    const key = sessionKey()
+    if (cameraRequest && cameraRequest.key === key) return cameraRequest.pending
+    const pending = Promise.resolve().then(() => options.captureCamera?.()).then(frame => frame ?? null).finally(() => {
+      if (cameraRequest?.pending === pending) cameraRequest = undefined
+    })
+    cameraRequest = { key, pending }
+    return pending
+  }
   let pinnedExperience: { key: string, value: ReturnType<typeof liveExperience> } | undefined
   runtime.subscribe?.(() => {
     const key = sessionKey()
     if (key && pinnedExperience?.key !== key) pinnedExperience = { key, value: liveExperience().catch(() => null) }
   })
   const studio = registerStudioIpc({
-    images, imageEnabled,
+    images, imageEnabled, magicWakePhrase: runtime.getMagicWakePhrase,
     ipcMain,
     authorize: (event, kind) => {
       const auth = authorizeSender(event, kind, windows)
@@ -1405,7 +1421,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
       const catalog = config.avatarCatalog
       return (catalog?.avatars.find(a => a.id === catalog.activeAvatarId)?.experience ?? defaultExperience()).studio.quality
     },
-    capture: async () => await options.captureCamera?.() ?? null,
+    capture: captureCamera,
     dispatch: command => dispatchMirrorAvatarControl(command, windows),
     report: reason => emit(telemetry, { module: 'avatar', event: 'image_skill', source: 'runtime', status: /failed|unavailable|rejected|expired/.test(reason) ? 'degraded' : 'info', reason }),
     activity: (kind, id) => runtime.noteSceneActivity?.(kind, id),
@@ -1583,7 +1599,14 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
   })
 
   // The atomic credential bundle authorizes an offer only for the issued Live visit.
-  let liveLease: { identity: LiveSessionOffer['identity']; voice: string; consumed: boolean } | undefined
+  let liveLease: {
+    identity: LiveSessionOffer['identity']
+    voice: string
+    chatConsumed: boolean
+    studioTools: ReadonlySet<string>
+    studioConsumedThrough: number
+    studioPreflight?: { visit: number; startEpoch: number }
+  } | undefined
   ipcMain.handle(MIRROR_IPC_CHANNELS.requestRealtimeClientSecret, async (event, ...args) => {
     const authorization = authorizeSender(event, 'mirror', windows)
     if (!authorization.ok) {
@@ -1602,11 +1625,18 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
       sender: { identity: 'mirror' },
     })
     if (result.status === 'accepted' && runtime.isRealtimeSessionCurrent?.(result.value.identity)) {
-      const { identity, snapshot } = result.value
+      const { identity, snapshot, avatar } = result.value
       if (snapshot.realtimeDialogue === LIVE_CONFIG.model) {
         if (liveLease?.identity.realtimeSessionId !== identity.realtimeSessionId
           || liveLease.identity.sessionGeneration !== identity.sessionGeneration) {
-          liveLease = { identity, voice: snapshot.voice, consumed: false }
+          const visit = studio.liveVisit(identity)
+          liveLease = {
+            identity, voice: snapshot.voice, chatConsumed: false,
+            studioTools: new Set(avatar ? studioToolSpecs(avatar).map(tool => tool.name) : []),
+            studioConsumedThrough: 0,
+            ...(avatar?.experience?.defaultMode === 'portrait_studio' && visit.active === undefined
+              ? { studioPreflight: { visit: visit.next, startEpoch: visit.startEpoch } } : {}),
+          }
         }
       } else liveLease = undefined
     }
@@ -1623,15 +1653,33 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     const offer = args.length === 1 ? parseLiveSessionOffer(args[0]) : undefined
     if (!offer) { payloadRejected(telemetry); return failure('live_session_invalid_offer') }
     const lease = liveLease
+    const currentStudioVisit = (): number | undefined => {
+      if (!lease || !lease.studioTools.size || !imageEnabled(offer.identity)) return undefined
+      const visit = studio.liveVisit(offer.identity)
+      if (visit.active !== undefined) return visit.active
+      // A default Studio can negotiate while Main is still checking sign-in.
+      // Its preflight is the lease for that first run, not a second session.
+      const preflight = lease.studioPreflight
+      if (preflight?.visit === visit.next && preflight.startEpoch === visit.startEpoch
+        && (!options.mirrorMode || options.mirrorMode.get() === 'studio')) return preflight.visit
+      return undefined
+    }
+    const studioVisit = offer.studio ? currentStudioVisit() : undefined
     const current = () => !!lease && liveLease === lease
       && offer.identity.realtimeSessionId === lease.identity.realtimeSessionId
       && offer.identity.sessionGeneration === lease.identity.sessionGeneration
       && offer.voice === lease.voice
       && runtime.isRealtimeSessionCurrent?.(offer.identity) === true
+      && (!offer.studio || studioVisit !== undefined && currentStudioVisit() === studioVisit)
       && authorizeSender(event, 'mirror', windows).ok
-    if (!current() || !lease || lease.consumed) return failure('live_session_stale')
+    if (!current() || !lease) return failure('live_session_stale')
+    if (offer.studio) {
+      if (studioVisit === undefined || studioVisit <= lease.studioConsumedThrough) return failure('live_session_stale')
+      if (offer.tools.some(tool => !lease.studioTools.has(tool.name))) return failure('live_session_invalid_offer')
+    } else if (lease.chatConsumed) return failure('live_session_stale')
     if (!options.openLiveSession) return failure('live_session_unavailable')
-    lease.consumed = true
+    if (studioVisit !== undefined) lease.studioConsumedThrough = studioVisit
+    else lease.chatConsumed = true
     const abort = new AbortController()
     const watch = setInterval(() => { if (!current()) abort.abort() }, 100)
     try {
@@ -1895,7 +1943,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     if (!authorizeSender(event, 'console', windows).ok || !eventArgsAreEmpty(args)) {
       payloadRejected(telemetry); return consoleFailure('console_request_rejected', 'cause=sender_rejected')
     }
-    const frame = await options.captureCamera?.().catch(() => null) ?? null
+    const frame = await captureCamera().catch(() => null)
     emit(telemetry, { module: 'camera', event: 'camera_capture_check', source: 'runtime', status: frame ? 'success' : 'degraded', reason: frame ? 'camera_frame_captured' : 'camera_capture_unavailable' })
     return { ok: true, value: frame ? { status: 'ready', width: frame.width, height: frame.height } : { status: 'unavailable' } }
   })
@@ -1913,17 +1961,42 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
         && snapshot.realtimeSessionId === readProperty(identity, 'realtimeSessionId')
         && snapshot.sessionGeneration === readProperty(identity, 'sessionGeneration')
     }
-    let frame: import('../shared/camera-tracking').CameraSnapshot | null = null
+    let frame: CameraSnapshot | null = null
     let reason = 'camera_capture_session_stale'
     if (current() && imageSkill?.consumeCameraPermit({ realtimeSessionId: readProperty(identity, 'realtimeSessionId') as string,
       sessionGeneration: readProperty(identity, 'sessionGeneration') as number })) {
-      const captured = await options.captureCamera?.().catch(() => null) ?? null
+      const captured = await captureCamera().catch(() => null)
       try { frame = captured && options.fitCameraQuestionImage ? options.fitCameraQuestionImage(captured) : captured } catch { frame = null }
       reason = frame ? 'camera_frame_captured' : captured ? 'camera_question_image_oversized' : 'camera_capture_unavailable'
       if (frame && frame !== captured) emit(telemetry, { module: 'camera', event: 'camera_capture', source: 'runtime', status: 'info', reason: 'camera_question_image_fitted' })
       if (!current()) { frame = null; reason = 'camera_capture_session_stale' }
     } else if (current()) reason = 'camera_capture_permission_required'
     emit(telemetry, { module: 'camera', event: 'camera_capture', source: 'runtime', status: frame ? 'success' : 'degraded', reason })
+    return frame
+  })
+
+  ipcMain.handle(MIRROR_IPC_CHANNELS.readDeveloperFrame, async (event, ...args) => {
+    const authorization = authorizeSender(event, 'mirror', windows)
+    if (!authorization.ok) { senderRejected(telemetry, authorization.reason); return null }
+    const candidate = args[0]
+    const realtimeSessionId = readProperty(candidate, 'realtimeSessionId')
+    const sessionGeneration = readProperty(candidate, 'sessionGeneration')
+    if (args.length !== 1 || !exactKeys(candidate, ['realtimeSessionId', 'sessionGeneration'])
+      || typeof realtimeSessionId !== 'string' || typeof sessionGeneration !== 'number'
+      || !Number.isSafeInteger(sessionGeneration) || sessionGeneration <= 0) {
+      payloadRejected(telemetry)
+      return null
+    }
+    const identity: RealtimeSessionIdentity = { realtimeSessionId, sessionGeneration }
+    const current = () => {
+      const snapshot = runtime.snapshot()
+      return !options.isShuttingDown?.() && snapshot.lifecycle === 'active' && snapshot.realtimeSessionId === realtimeSessionId
+        && snapshot.sessionGeneration === sessionGeneration && options.mirrorMode?.get() === 'magic'
+        && options.mirrorMode.sessionMode(identity) === 'magic'
+    }
+    if (!current()) return null
+    const frame = await captureCamera().catch(() => null)
+    if (!frame || !current() || !authorizeSender(event, 'mirror', windows).ok) return null
     return frame
   })
 

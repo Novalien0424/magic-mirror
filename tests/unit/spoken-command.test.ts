@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { spokenCommandKey, isSpellAttempt, matchPlayRequest, matchSearchPhrase, opensWithSpokenPhrase } from '../../src/shared/spoken-command'
+import { spokenCommandKey, isSpellAttempt, matchPlayRequest, matchSearchPhrase, matchYoutubePhrase, opensWithSpokenPhrase } from '../../src/shared/spoken-command'
 import { createSpellTriggerGuard } from '../../src/main/scenes/spell-trigger'
 
 describe('approved whole-utterance pronunciation folds', () => {
@@ -63,14 +63,58 @@ describe('online search phrase, not strict (owner rulings 2026-10-14, 2026-11-07
   })
 })
 
+describe('explicit YouTube requests in Mandarin and English', () => {
+  it.each([
+    ['Please play a NASA Mars rover video on YouTube', 'request'],
+    ['Play a YouTube video about space', 'request'],
+    ['Search YouTube for Mars rover videos', 'request'],
+    ['Search YouTube', 'alone'],
+    ['On YouTube, play the video about Mars', 'request'],
+    ['On YouTube, please play the video about Mars', 'request'],
+    ['Play "Fly Me to the Moon" on YouTube', 'request'],
+    ['Raven, could you please watch a documentary from YouTube?', 'request'],
+    ['幫我在 YouTube 上找青花瓷', 'request'],
+    ['播放YouTube上的晴天', 'request'],
+    ['幫我在 YouTube 上播放十秒倒數計時影片', 'request'],
+    ['幫我在 YouTube 上找一下', 'alone'],
+    ['可以幫我在 YouTube 上找星空影片', 'request'],
+  ])('recognizes %s', (text, kind) => {
+    expect(matchYoutubePhrase(text)).toBe(kind)
+    expect(matchSearchPhrase(text, '在雲上找找')).toBe(kind)
+  })
+  it.each([
+    'Do not play a video on YouTube', "Please don't play YouTube videos",
+    'I heard you can play a video on YouTube', 'He said Search YouTube',
+    '"Play a YouTube video"', 'What does Play YouTube mean?',
+    'I am wondering whether it is possible to play a video on YouTube',
+    'Play a video. YouTube is interesting.', 'Play a video not on YouTube',
+    'Search for the phrase "on YouTube now and play it"',
+    "Search for the phrase 'on YouTube and play it'",
+    'YouTube is a popular website', 'Play a video about YouTube',
+    '不要在YouTube上找影片', '「播放YouTube上的晴天」', '我說播放YouTube上的歌',
+    '昨天朋友在YouTube上找影片', '我想知道YouTube是什麼',
+  ])('rejects unauthorized requests: %s', text => {
+    expect(matchYoutubePhrase(text)).toBeUndefined()
+    expect(matchSearchPhrase(text, '在雲上找找')).toBeUndefined()
+  })
+  it('keeps generic online requests eligible without preferring YouTube', () => {
+    expect(matchYoutubePhrase('幫我上網找 NASA 影片')).toBeUndefined()
+    expect(matchSearchPhrase('幫我上網找 NASA 影片', '在雲上找找')).toBe('request')
+  })
+})
+
 describe('play requests for the online-song fallback', () => {
   it('accepts real requests to play or hear the result', () => {
     for (const text of ['幫我在雲上找 周杰倫青花瓷撥放', '幫我在雲上找周深的組曲撥放', '在YouTube上找告白氣球放給我聽', '我想聽周杰倫的晴天',
-      '上網找一首歌播一下', '幫我放鄧紫棋', '幫我在網路上找周深唱一首', 'search youtube and play it']) expect(matchPlayRequest(text), text).toBe(true)
+      '上網找一首歌播一下', '幫我放鄧紫棋', '幫我在網路上找周深唱一首', 'search youtube and play it',
+      'Please play a NASA Mars rover video on YouTube', 'On YouTube, play the video about Mars',
+      'Could you watch a video on YouTube?', 'Listen to a song from YouTube']) expect(matchPlayRequest(text), text).toBe(true)
   })
   it('never treats information questions, single characters or negated requests as play requests', () => {
     for (const text of ['幫我在雲上找周杰倫最近有沒有開演唱會', '幫我上網查這部劇什麼時候播出', '幫我在網路上找故宮的開放時間', '幫我在雲上找這首歌好不好聽',
       '幫我在雲上找周深的組曲先不要播放', '幫我上網查查 不想聽', '先別放給我聽', '要不要聽', "search online but don't play it", 'do not play it',
-      '我聽說周杰倫要來', 'display the lyrics']) expect(matchPlayRequest(text), text).toBe(false)
+      '我聽說周杰倫要來', 'display the lyrics', 'Search YouTube for how to play guitar',
+      'Find videos about the play Romeo and Juliet on YouTube', 'He said play a video on YouTube',
+      '"Play a YouTube video"', 'Search YouTube for the quote "and play it"']) expect(matchPlayRequest(text), text).toBe(false)
   })
 })

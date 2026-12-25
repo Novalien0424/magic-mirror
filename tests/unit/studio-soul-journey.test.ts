@@ -29,6 +29,22 @@ function visit(count = 4) {
 afterEach(() => vi.useRealTimers())
 
 describe('Gate thirty-three application journey', () => {
+  it('keeps a skipped question unanswered if the next tool uses a stale number', async () => {
+    vi.useFakeTimers()
+    const v = visit()
+    v.runtime.handle({ action: 'set_name', name: 'Amy', confirmed: false, language: 'zh' }, identity)
+    v.signal('confirm_name')
+    const answer = (question: number) => v.runtime.handle({ action: 'answer', question, answer: 'synthetic', language: 'zh' }, identity)
+    expect(answer(1).status).toBe('accepted')
+    v.signal('step_ready')
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(v.current().silent).toBe(true)
+    expect(answer(2).status).toBe('ignored')
+    expect(v.reports).not.toContain('studio_answer_replaced')
+    expect(answer(3).status).toBe('accepted')
+    expect(v.views.at(-1)?.answered).toBe(3)
+    v.runtime.close('test_complete')
+  })
   it('addresses the name only in question one and changes language only through the explicit action', () => {
     const v = visit()
     v.runtime.handle({ action: 'set_name', name: 'Amy', confirmed: false, language: 'en' }, identity)

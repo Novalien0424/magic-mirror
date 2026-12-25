@@ -1,4 +1,6 @@
 import { SAMPLE_STUDIO_CONCEPT } from '../../src/shared/studio-concept'
+import { LIVE_CONFIG } from '../../src/shared/live-config'
+import type { LiveOptions } from '../../src/renderer/realtime/live-session'
 import { describe, expect, it, vi } from 'vitest'
 import { invokeFunctionTool, RunContext, type FunctionTool } from '@openai/agents'
 import type { PortraitImageProvider } from '../../src/main/studio/image-provider'
@@ -62,6 +64,49 @@ const accepted = (code: string, next?: string): StudioReply => ({ status: 'accep
 const responses = (p: ReturnType<typeof probe>) => p.sent.filter(e => e.type === 'response.create').map(e => e.response as Record<string, unknown>)
 
 describe('Portrait Studio in the Realtime session', () => {
+  it('isolates a Studio visit from the connected Live chat and restores only chat on exit', async () => {
+    const p = probe()
+    const peers: { options: LiveOptions; close: ReturnType<typeof vi.fn> }[] = []
+    const createLive: NonNullable<RealtimeSessionDependencies['createLive']> = options => {
+      const close = vi.fn(async () => {})
+      peers.push({ options, close })
+      return { connect: async () => {}, sync: vi.fn(), close, studioStep: vi.fn(), studioReply: vi.fn(), visitorStarted: vi.fn(),
+        visitorStopped: vi.fn(), context: vi.fn(), endLookup: vi.fn(), beginLookup: vi.fn(), reset: vi.fn(),
+        interrupt: vi.fn(), replaceTrack: vi.fn(), speaking: false }
+    }
+    const { handle, requests } = session(p, () => accepted('ok'), {
+      snapshot: { ...snapshot, realtimeDialogue: LIVE_CONFIG.model }, openLiveSession: vi.fn(), attachLive: vi.fn(),
+      dependencies: { ...p.dependencies, createLive },
+    })
+    try {
+      await handle.connect()
+      const chat = peers[0]!.options
+      expect(chat.listen()).toBe(true)
+      handle.studioEvent!({ event: 'enter', firstStep: 'Ask name.', startScript: '', language: 'zh',
+        step: { id: 'fresh-name', phase: 'name', language: 'zh', speech: '你的名字？', guidance: 'Ask name.' } }, ID)
+      await vi.waitFor(() => expect(responses(p)).toHaveLength(1))
+      const studio = peers[1]!.options
+      expect(studio.studio).toBe(true)
+      expect(studio.tools.map(t => t.name)).toContain('studio_answer')
+      expect(studio.tools.map(t => t.name)).not.toContain('search_youtube')
+      expect(p.agents.find(a => a.name === 'magic-mirror-portrait-studio')?.tools).toEqual([])
+      expect([chat.listen(), studio.listen()]).toEqual([false, false])
+      const metadata = responses(p)[0]!.metadata
+      p.event({ type: 'response.created', response: { id: 'name', metadata } })
+      p.event({ type: 'output_audio_buffer.started', response_id: 'name' })
+      p.event({ type: 'response.done', response: { id: 'name', status: 'completed', metadata } })
+      p.event({ type: 'output_audio_buffer.stopped', response_id: 'name' })
+      await vi.waitFor(() => expect(studio.listen()).toBe(true))
+      expect(chat.listen()).toBe(false)
+      handle.studioEvent!({ event: 'closed', reason: 'studio_exited' }, ID)
+      await vi.waitFor(() => expect(peers[1]!.close).toHaveBeenCalledOnce())
+      expect([chat.listen(), studio.listen()]).toEqual([true, false])
+      expect(peers[0]!.close).not.toHaveBeenCalled()
+      expect(await studio.invoke('studio_answer', '{}')).toMatchObject({ status: 'ignored' })
+      expect(requests.some(r => r.action === 'answer')).toBe(false)
+    } finally { await handle.close('test_complete') }
+  })
+
   it.each(['during', 'after'] as const)('restores a recovered microphone acquired %s the name question, without inheriting narration mute', async timing => {
     vi.useFakeTimers()
     class Track extends EventTarget {
@@ -305,6 +350,33 @@ describe('Portrait Studio in the Realtime session', () => {
     try { await vi.waitFor(() => expect(responses(p).some(r => (r.metadata as Record<string, unknown>)?.mirror_image === 'reveal')).toBe(true), { timeout: 200 }) }
     finally { await handle.close('test_complete') }
   })
+  it.each(['magic', 'conversation', 'portrait_studio'] as const)('limits developer preview to exact current Magic Mirror turns (%s)', async defaultMode => {
+    const p = probe(), onDeveloperMode = vi.fn(), base = avatar()
+    const { handle, memoryInput } = session(p, () => accepted('ok'), {
+      avatar: { ...base, experience: { ...base.experience!, defaultMode } }, onDeveloperMode,
+    })
+    const start = (item_id: string) => p.event({ type: 'input_audio_buffer.speech_started', item_id })
+    const final = (item_id: string, transcript: string) => p.event({ type: 'conversation.item.input_audio_transcription.completed', item_id, transcript })
+    try {
+      start('old'); start('current'); final('old', '進入工程模式')
+      final('current', '不要進入工程模式')
+      start('quote'); final('quote', '「進入工程模式」')
+      start('enter')
+      p.event({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'enter', delta: '進入工程模式' })
+      expect(onDeveloperMode).not.toHaveBeenCalled()
+      final('enter', '進入工程模式。'); final('enter', '退出工程模式')
+      start('talk'); final('talk', '你好')
+      p.event({ type: 'response.created', response: { id: 'answer' } })
+      expect(p.sent).not.toContainEqual({ type: 'response.cancel', response_id: 'answer' })
+      start('exit'); final('exit', '退出工程模式')
+      expect(onDeveloperMode.mock.calls).toEqual(defaultMode === 'magic' ? [[true, ID], [false, ID]] : [])
+      if (defaultMode === 'magic') {
+        await vi.waitFor(() => expect(memoryInput).toHaveBeenCalledWith('control', 'exit', '', ID))
+        expect(memoryInput).not.toHaveBeenCalledWith('complete', 'enter', expect.anything(), ID)
+      }
+    } finally { await handle.close('test_complete') }
+  })
+
   it('gives Magic Mirror only portrait, dismissal, language and sleep tools, preserving the visitor language', async () => {
     const p = probe(), image = vi.fn(async () => ({ status: 'accepted' as const, code: 'image_consent_pending' }))
     const base = avatar()
