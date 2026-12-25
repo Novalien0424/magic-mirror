@@ -1,6 +1,19 @@
-# Magic Mirror — current handoff, 2026-12-25
+# Magic Mirror — current handoff, 2026-12-26
 
 ## Current delivery
+
+**12-26 Field deployment, 07:51 Taipei.** The canonical Mac checkout has
+the verified build from `a8340a9`. The installed LaunchAgent matches the field
+definition. Electron was stopped and the job unloaded on arrival and at handoff.
+The next operator start uses this build.
+
+Initial `npm test` had two failures. The camera budget test omitted
+`liveVoice` from its runner context. The first Electron boot reported
+`lifecycle_still_starting` after Vite reloaded to optimize `@openai/agents`.
+Restored the test context and added the dependency to Vite's initial bundle.
+Both typechecks and a cold-cache full run passed (3,294 passed, 11 skipped).
+Rebuilt after smoke, verified the build stamp and checked all four native
+helper signatures. No physical wake, framing or room audio checks this run.
 
 **12-25 Wake audit, 18:03 Taipei.** Magic Mirror previously inherited
 Conversation’s 有請渡鴉大人. It now defaults to 魔鏡阿魔鏡, configurable
@@ -367,11 +380,9 @@ project skill entrypoints 38% smaller. Invariants and app runtime unchanged.
 [Audit, checks and limits](docs/testing/codex-harness-audit-2026-11-10.md).
 New Codex sessions use the installed defaults; existing chats retain their model.
 
-Runtime: `field/macmini-deploy` at the commit with this handoff. Canonical Mac, user
-LaunchAgent, macOS 27.2.1 since the owner's upgrade and reboot at 18:13 Taipei 11-14. The app is
-running (agent's START 16:18:08 11-16 after the sticker clean-up, no loop playing); the 16:10
-11-16 build is deployed and matches this commit (stamp checked 16:18);
-speakers at the defaults
+**Historical 11-16 runtime.** The canonical Mac ran the 16:10 field build
+under the user LaunchAgent on macOS 27.2.1 after START at 16:18:08.
+Speaker defaults
 (Jabra 80% in normal playback and in its call volume, A1 60% since 12-13, Edifiers 50%, Mac mini speaker 1%).
 A1 joined again at 14:44:35 and 15:04:46 (below). Products and stories: [PRD](PRD.md); open work:
 [TODO](TODO.md); rulings: [DECISIONS](DECISIONS.md). Previous handoff:
@@ -454,6 +465,8 @@ Earlier delivery, detail in the archived handoff and the linked reports:
   their microphone is open ([evidence](docs/testing/online-songs-2026-11-07.md)).
 
 ## Last observed runtime — not a live health guarantee
+
+- 12-26 07:51 Electron stopped, app LaunchAgent unloaded. Field build verified in place.
 
 - 12-13 16:25 app stopped (owner's STOP 10:03:30 after a 35 s MUSIC LOOP on four speakers).
   Airfoil: Computer, A1 and both Edifiers connected; Jabra 80%, A1 60% read back.
