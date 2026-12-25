@@ -38,6 +38,8 @@ export default defineConfig({
     root: resolve(__dirname, 'src/renderer'),
     publicDir: resolve(__dirname, 'resources/generated'),
     plugins: [react()],
+    // Avoid a cold-start reload during the renderer readiness handshake.
+    optimizeDeps: { include: ['@openai/agents'] },
     build: {
       minify: 'esbuild',
       rollupOptions: {

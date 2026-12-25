@@ -170,7 +170,8 @@ describe.skipIf(process.platform !== 'darwin')('camera availability QA gates', (
     expect(() => validate('soak')).not.toThrow()
     expect(() => validate('unknown')).toThrow('camera_qa_check_invalid')
     const smoke = runner.match(/MIRROR_SMOKE_MS: (.+), MIRROR_DEVELOPER_MODE:/)![1]!
-    const budget = new Function('selected', 'cameraCheck', `return ${smoke}`)
+    const liveVoice = runner.match(/^const liveVoice = .+$/m)![0]
+    const budget = new Function('selected', 'cameraCheck', `${liveVoice}\nreturn ${smoke}`)
     expect(Number(budget('camera_availability', 'soak'))).toBeGreaterThan(1805000)
     expect(budget('camera_availability', 'screen')).toBe('1800000')
   })
