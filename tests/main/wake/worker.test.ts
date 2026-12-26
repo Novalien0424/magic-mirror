@@ -7,6 +7,27 @@ function flush(): Promise<void> {
 }
 
 describe('wake worker runtime', () => {
+  it('retains failed release ownership and never acknowledges another handoff', async () => {
+    let receive!: (event: { readonly data: unknown }) => void
+    const outcomes: WakeWorkerOutcome[] = []
+    const stop = vi.fn(() => { throw new Error('synthetic') })
+    startWakeWorker({ postMessage: message => outcomes.push(message), on: (_, listener) => { receive = listener } }, {
+      createDetector: () => ({ sampleRateHz: 16000, process: () => ({ status: 'listening' }), reset() {}, close() {} }),
+      openCapture: async () => ({ stop }),
+    })
+    receive({ data: { type: 'initialize', requestId: 'init', package: {
+      packageId: 'test', engine: 'sherpa', engineVersion: '1', modelVersion: 'test', phrase: 'test',
+      sampleRateHz: 16000, artifactPaths: {}, tuning: {},
+    } } })
+    receive({ data: { type: 'acquire_microphone', requestId: 'acquire' } })
+    receive({ data: { type: 'release_microphone', requestId: 'release' } })
+    receive({ data: { type: 'release_microphone', requestId: 'retry' } })
+    await flush()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(outcomes.slice(2)).toEqual(['release', 'retry'].map(requestId => ({
+      type: 'failed', requestId, reason: 'wake_microphone_release_failed',
+    })))
+  })
   it('reports a missing numerical native extension with a specific metadata-only reason', async () => {
     let receive!: (event: { readonly data: unknown }) => void
     const outcomes: WakeWorkerOutcome[] = []

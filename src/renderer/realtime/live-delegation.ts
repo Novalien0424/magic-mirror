@@ -31,7 +31,10 @@ interface PendingResponse {
   calls: Map<string, PendingCall>
   completed: boolean
   invalid: boolean
+  replyTimer?: ReturnType<typeof setTimeout>
 }
+
+const REPLY_TIMEOUT_MS = 8000
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -61,7 +64,10 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
   const continuations = new Map<string, Pick<PendingResponse, 'turn' | 'delegationId'> & { consumed: boolean }>()
   const retiredContinuations = new Set<string>()
   let current: PendingResponse | undefined
-  let requested: Pick<PendingResponse, 'turn' | 'stillCurrent'> | undefined
+  let requested: (Pick<PendingResponse, 'turn'> & {
+    eventId: string; delegationId?: string; stillCurrent(): boolean; timer: ReturnType<typeof setTimeout>
+  }) | undefined
+  let requireReplyCorrelation = false
   let closed = false
   let eventNumber = 0
   let serial = Promise.resolve()
@@ -84,16 +90,23 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
     try { options.report(reason) } catch { /* diagnostics cannot gate tools */ }
   }
 
-  function send(event: Record<string, unknown>, origin?: PendingResponse): boolean {
+  function send(event: Record<string, unknown>, origin?: PendingResponse): string | undefined {
     try {
       const event_id = 'mirror_live_tool_' + (++eventNumber)
       options.send({ ...event, event_id })
       if (options.task && origin) continuations.set(event_id, { turn: origin.turn, delegationId: origin.delegationId, consumed: false })
-      return true
+      return event_id
     } catch {
       report('live_delegation_send_failed')
-      return false
+      return undefined
     }
+  }
+
+  function retireRequested(): void {
+    if (!requested) return
+    clearTimeout(requested.timer)
+    retiredContinuations.add(requested.eventId)
+    requested = undefined
   }
 
   async function settle(response: PendingResponse) {
@@ -156,12 +169,16 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
 
   function discard(response?: PendingResponse) {
     if (response) {
+      clearTimeout(response.replyTimer)
       response.calls.clear()
       if (pending.get(response.delegationId) === response) pending.delete(response.delegationId)
       if (current === response) current = undefined
       return
     }
-    for (const pendingResponse of pending.values()) pendingResponse.calls.clear()
+    for (const pendingResponse of pending.values()) {
+      clearTimeout(pendingResponse.replyTimer)
+      pendingResponse.calls.clear()
+    }
     pending.clear()
     current = undefined
   }
@@ -180,7 +197,9 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
           report('live_delegation_stale')
           return
         }
-        if (!retiredDelegations.has(delegation.id)) begin(delegation.id, correlated)
+        const reply = correlationId && correlationId === requested?.eventId ? requested : undefined
+        if (reply) reply.delegationId = delegation.id
+        if (!retiredDelegations.has(delegation.id)) begin(delegation.id, correlated ?? reply)
       }
       return
     }
@@ -204,12 +223,20 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
       }
       if (correlated) correlated.consumed = true
       // A later response in the same delegation still belongs to the original speaker's turn.
-      if (delegationId) begin(delegationId, correlated)
+      const requestedReply = requested && (correlationId === requested.eventId
+        || !correlationId && (delegationId === requested.delegationId || !requireReplyCorrelation))
+        ? requested : undefined
+      if (requireReplyCorrelation && !correlationId && (!delegationId || !seenDelegations.has(delegationId))) {
+        report('live_delegation_stale')
+        return
+      }
+      if (delegationId) begin(delegationId, correlated ?? requestedReply)
       // An explicit user item can resume the delegation waiting at a background
       // tool result. Only that requested response gets the new turn. Ordinary
       // continuations stay bound to their original delegation, as before.
-      const origin = requested ?? { turn: correlated ? correlated.turn : delegationId ? seenDelegations.get(delegationId) : options.visitorTurn?.() }
-      requested = undefined
+      const origin: Pick<PendingResponse, 'turn' | 'stillCurrent'> = requestedReply
+        ?? { turn: correlated ? correlated.turn : delegationId ? seenDelegations.get(delegationId) : options.visitorTurn?.() }
+      if (requestedReply) retireRequested()
       if (options.task && correlated && delegationId && seenDelegations.get(delegationId) !== correlated.turn) {
         report('live_delegation_stale')
         return
@@ -234,8 +261,16 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
         report('live_delegation_stale')
         return
       }
-      current = { id: responseId, delegationId, ...origin, calls: new Map(), completed: false, invalid: false }
-      pending.set(delegationId, current)
+      const response: PendingResponse = { id: responseId, delegationId, ...origin, calls: new Map(), completed: false, invalid: false }
+      if (requestedReply) response.replyTimer = setTimeout(() => {
+        if (!active(response)) return
+        requireReplyCorrelation = true
+        if (delegationId) retiredDelegations.add(delegationId)
+        discard(response)
+        report('live_delegation_timeout')
+      }, REPLY_TIMEOUT_MS)
+      current = response
+      pending.set(delegationId, response)
       return
     }
 
@@ -281,6 +316,7 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
       return
     }
     response.completed = true
+    clearTimeout(response.replyTimer)
     if (response.invalid || !response.calls.size) {
       discard(response)
       if (!response.invalid) {
@@ -296,7 +332,8 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
   }
 
   function reset(): void {
-    requested = undefined
+    if (requested) requireReplyCorrelation = true
+    retireRequested()
     for (const id of continuations.keys()) retiredContinuations.add(id)
     continuations.clear()
     for (const id of seenDelegations.keys()) retiredDelegations.add(id)
@@ -309,9 +346,17 @@ export function createLiveDelegation(options: LiveDelegationOptions) {
     requestReply(text: string, stillCurrent: () => boolean) {
       if (closed || pending.size || requested || !stillCurrent()) return false
       const turn = options.visitorTurn?.()
-      if (!send({ type: 'response.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } })
-        || !send({ type: 'response.create' })) return false
-      requested = { turn, stillCurrent }
+      if (!send({ type: 'response.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } })) return false
+      const eventId = send({ type: 'response.create' })
+      if (!eventId) return false
+      const timer = setTimeout(() => {
+        if (requested?.eventId !== eventId) return
+        requireReplyCorrelation = true
+        if (requested.delegationId) retiredDelegations.add(requested.delegationId)
+        retireRequested()
+        report('live_delegation_timeout')
+      }, REPLY_TIMEOUT_MS)
+      requested = { turn, stillCurrent, eventId, timer }
       return true
     },
     reset,

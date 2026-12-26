@@ -5,6 +5,7 @@ interface Input {
   getConstraints(): Promise<true | MediaTrackConstraints>
   /** The owner's intended state before a temporary narration pause. */
   getTrackEnabled?(track: MediaStreamTrack): boolean
+  releaseClones?(track: MediaStreamTrack): void
   replaceTrack(track: MediaStreamTrack): Promise<void>
   onStatus(reason: MicrophoneRecoveryReason): void
 }
@@ -61,8 +62,10 @@ export function watchMicrophone(input: Input): Lease {
 
   async function recover(force: boolean): Promise<void> {
     let acquired: MediaStream | undefined
+    const captureOwner = current()
+    if (!captureOwner) return
     try {
-      const constraints = await current()!.getConstraints()
+      const constraints = await captureOwner.getConstraints()
       if (stopped || (!force && !(await needsReplacement(constraints)))) return
       if (stopped) return
       const old = stream.getAudioTracks()
@@ -70,6 +73,7 @@ export function watchMicrophone(input: Input): Lease {
       // Stop all old physical capture before getUserMedia. Main still grants
       // the single microphone lease to Realtime throughout this device change.
       for (const track of old) {
+        current()?.releaseClones?.(track)
         track.removeEventListener('ended', ended)
         watched.delete(track)
         track.stop()
@@ -98,7 +102,10 @@ export function watchMicrophone(input: Input): Lease {
     } finally {
       // A session closed during acquisition/replacement must finish releasing
       // this late stream before Main can hand ownership back to wake.
-      if (acquired) for (const track of acquired.getTracks()) track.stop()
+      if (acquired) for (const track of acquired.getTracks()) {
+        captureOwner.releaseClones?.(track)
+        track.stop()
+      }
     }
   }
 

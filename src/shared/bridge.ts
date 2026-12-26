@@ -197,6 +197,7 @@ export interface MirrorChannelMap {
   readonly mediaSkill: 'mirror:media-skill'
   readonly findMedia: 'mirror:find-media'
   readonly searchYoutube: 'mirror:search-youtube'
+  readonly setDeveloperMode: 'mirror:set-developer-mode'
   readonly readDeveloperFrame: 'mirror:read-developer-frame'
   readonly avatarControl: 'mirror:avatar-control'
   readonly reportAvatarRuntime: 'mirror:report-avatar-runtime'
@@ -289,6 +290,7 @@ export interface MirrorBridge extends SharedRendererBridge {
   findMedia?(request: import('./media-discovery').MediaDiscoveryRequest, identity: RealtimeSessionIdentity): Promise<import('./media-discovery').MediaDiscoveryReply>
   searchYoutube?(request: import('./youtube-search').YoutubeSearchRequest, identity: RealtimeSessionIdentity): Promise<import('./youtube-search').YoutubeSearchReply>
   captureCamera(identity: RealtimeSessionIdentity): Promise<import('./camera-tracking').CameraSnapshot | null>
+  setDeveloperMode(identity: RealtimeSessionIdentity, transcript: string): Promise<boolean>
   readDeveloperFrame(identity: RealtimeSessionIdentity): Promise<import('./camera-tracking').CameraSnapshot | null>
   reportAvatarRuntime(snapshot: AvatarRuntimeSnapshot): void
   reportSceneAction(report: SceneActionRendererReport): void

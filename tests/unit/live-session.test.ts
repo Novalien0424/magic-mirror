@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createLiveSession, type LiveOptions } from '../../src/renderer/realtime/live-session'
+import { createLiveSession, releaseLiveMicrophoneClones, type LiveOptions } from '../../src/renderer/realtime/live-session'
 import { LIVE_CONFIG } from '../../src/shared/live-config'
 import { livePrompts } from '../../src/shared/live-prompts'
 import { avatarRealtimeTools, studioToolSpecs } from '../../src/shared/avatar-prompt'
@@ -11,7 +11,8 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 function fixture(studio = false) {
   vi.useFakeTimers()
   vi.stubGlobal('MediaStream', class { constructor(readonly tracks: unknown[]) {} })
-  const mic = { enabled: true, stop: vi.fn() }, clone = { enabled: true, stop: vi.fn() }
+  const clone = { enabled: true, stop: vi.fn() }
+  const mic = { enabled: true, stop: vi.fn(), clone: () => clone }
   const sender = { replaceTrack: vi.fn() }
   const channel = { readyState: 'open', send: vi.fn(), close: vi.fn(), onmessage: undefined as any }
   const receive = (payload: unknown) => channel.onmessage({ data: JSON.stringify(payload) })
@@ -23,7 +24,7 @@ function fixture(studio = false) {
   const detach = vi.fn(), output = vi.fn<LiveOptions['output']>(() => detach)
   const options = { createPeer: () => peer as unknown as RTCPeerConnection, output, speaking: vi.fn(), listen: vi.fn(() => true),
     audible: vi.fn(() => true), disconnected: vi.fn(), invoke: vi.fn(), report: vi.fn(),
-    stream: { getAudioTracks: () => [{ ...mic, clone: () => clone }] } as unknown as MediaStream,
+    stream: { getAudioTracks: () => [mic] } as unknown as MediaStream,
     avatar, voice: 'cedar', identity: { realtimeSessionId: 'synthetic', sessionGeneration: 1 },
     studio, tools: studio ? studioToolSpecs(avatar) : avatarRealtimeTools(avatar), open: vi.fn<LiveOptions['open']>().mockResolvedValue({ ok: true, sdp: 'answer' }) }
   const client = createLiveSession(options)
@@ -31,6 +32,26 @@ function fixture(studio = false) {
 }
 
 describe('Live voice session', () => {
+  it('releases every clone of the old capture before replacement and keeps it muted', async () => {
+    const chat = fixture()
+    const studio = fixture(true)
+    const source = chat.mic as unknown as MediaStreamTrack
+    const clone = vi.fn().mockReturnValueOnce(chat.clone).mockReturnValueOnce(studio.clone)
+    chat.mic.clone = clone
+    studio.options.stream.getAudioTracks = () => [source]
+    await Promise.all([chat.client.connect(), studio.client.connect()])
+    releaseLiveMicrophoneClones(source)
+    chat.client.sync(); studio.client.sync()
+    expect(chat.clone.stop).toHaveBeenCalledOnce()
+    expect(studio.clone.stop).toHaveBeenCalledOnce()
+    expect(chat.clone.enabled).toBe(false)
+    expect(studio.clone.enabled).toBe(false)
+    const closing = Promise.all([chat.client.close(), studio.client.close()])
+    chat.receive({ type: 'session.closed' }); studio.receive({ type: 'session.closed' })
+    await closing
+    expect(chat.clone.stop).toHaveBeenCalledOnce()
+    expect(studio.clone.stop).toHaveBeenCalledOnce()
+  })
   it('forwards a missed Studio reply once, never silence, a superseded reply or in-flight work', async () => {
     const f = fixture(true)
     await f.client.connect()
@@ -129,7 +150,7 @@ describe('Live voice session', () => {
     expect(next.enabled).toBe(false)
     const closed = f.client.close()
     expect(next.enabled).toBe(false)
-    expect(next.stop).not.toHaveBeenCalled()
+    expect(next.stop).toHaveBeenCalledOnce()
     expect(f.mic.stop).not.toHaveBeenCalled()
     expect(f.detach).toHaveBeenCalledOnce()
     expect(f.channel.send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'session.close' }))

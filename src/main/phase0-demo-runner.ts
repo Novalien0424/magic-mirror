@@ -597,13 +597,18 @@ async function readOfflineLoopPageState(browserWindow: BrowserWindow): Promise<O
 
 async function waitForOfflineLoopReady(browserWindow: BrowserWindow): Promise<void> {
   const deadline = Date.now() + OFFLINE_LOOP_MEDIA_READY_TIMEOUT_MS
+  let waitingForPaint = false
   while (Date.now() < deadline) {
     const state = await readOfflineLoopPageState(browserWindow)
     if (state.error) signal('offline_loop_media_unavailable')
-    if (actualMediaPlaying(state)) return
+    // A playing media element can precede the first offscreen compositor paint.
+    // Only start the timed soak once video pixels are visible. Every scheduled
+    // sample below still fails immediately on black or stopped playback.
+    waitingForPaint = actualMediaPlaying(state)
+    if (waitingForPaint && await captureOfflineLoopFrame(browserWindow)) return
     await new Promise<void>((resolveWait) => setTimeout(resolveWait, OFFLINE_LOOP_MEDIA_POLL_MS))
   }
-  signal('offline_loop_media_unavailable')
+  signal(waitingForPaint ? 'offline_loop_black_frame' : 'offline_loop_media_unavailable')
 }
 
 function frameHasVisibleNonblackPixel(image: NativeImage): boolean {

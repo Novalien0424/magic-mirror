@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readSync, renameSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // @ts-expect-error Plain JavaScript shared with the deployed CLI.
-import { BUTTON_SOUNDS, buttonChime, debounceAfter, dropReason, mirrorRendererReady, waitForMirrorReady, operateButton, parseLaunchdState, parseProcessSnapshot, parseQueuedRequest, processTree, stopQueued } from '../../scripts/raven-button.mjs'
+import { BUTTON_SOUNDS, buttonChime, debounceAfter, dropReason, createReadinessReader, mirrorRendererReady, waitForMirrorReady, operateButton, parseLaunchdState, parseProcessSnapshot, parseQueuedRequest, processTree, stopQueued } from '../../scripts/raven-button.mjs'
 // @ts-expect-error Plain JavaScript shared with the deployed CLI.
 import { operateMirrorControl } from '../../scripts/mirror-tv-control.mjs'
 // @ts-expect-error Plain JavaScript shared with the deployed CLI.
@@ -28,6 +28,29 @@ describe('readiness before waking TV', () => {
   const since = Date.parse('2026-10-17T02:00:00Z')
   const marker = (value: string) => `${value} at=2026-10-17T02:00:01Z\n`
   const ready = marker('MAIN_READY platform=darwin') + marker('WINDOW_LOADED window=mirror') + marker('RENDERER_READY window=mirror')
+  it('reads only new bytes, joins partial writes and resets on rotation, truncation and process changes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mirror-readiness-')), log = join(dir, 'app.log')
+    try {
+      const read = vi.fn(readSync), isReady = createReadinessReader(log, read)
+      expect(isReady(since, 1)).toBe(false)
+      writeFileSync(log, ready.trimEnd())
+      expect(isReady(since, 1)).toBe(false)
+      appendFileSync(log, '\n')
+      expect(isReady(since, 1)).toBe(true)
+      expect(isReady(since, 1)).toBe(true)
+      expect(read.mock.calls).toHaveLength(2)
+      expect(read.mock.calls[1]?.slice(-2)).toEqual([1, ready.length - 1])
+      expect(isReady(since + 2000, 2)).toBe(false)
+      expect(isReady(since, 1)).toBe(true)
+      renameSync(log, log + '.old')
+      writeFileSync(log, 'x'.repeat(70000) + '\n')
+      expect(isReady(since, 1)).toBe(false)
+      appendFileSync(log, ready)
+      expect(isReady(since, 1)).toBe(true)
+      writeFileSync(log, marker('RENDERER_READY window=mirror'))
+      expect(isReady(since, 1)).toBe(false)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
   it('requires current-Main load and renderer readiness, ignoring old sessions and Console', () => {
     expect(mirrorRendererReady(ready, since)).toBe(true)
     expect(mirrorRendererReady(ready, since + 2000)).toBe(false)
@@ -45,13 +68,13 @@ describe('readiness before waking TV', () => {
   it('does not mistake a PID for a ready app', async () => {
     const time = clock()
     expect(await waitForMirrorReady({ ...time, state: async () => running,
-      processes: async () => [{ pid: 123, started: '2026-10-17T02:00:00Z' }], readLog: async () => '' })).toBe(false)
+      processes: async () => [{ pid: 123, started: '2026-10-17T02:00:00Z' }], isReady: async () => false })).toBe(false)
     expect(time.now()).toBe(10000)
   })
   it('checks the same Main still owns the ready markers', async () => {
     const state = vi.fn().mockResolvedValueOnce(running).mockResolvedValue(off)
     expect(await waitForMirrorReady({ ...clock(), state,
-      processes: async () => [{ pid: 123, started: '2026-10-17T02:00:00Z' }], readLog: async () => ready })).toBe(false)
+      processes: async () => [{ pid: 123, started: '2026-10-17T02:00:00Z' }], isReady: async () => true })).toBe(false)
   })
 })
 

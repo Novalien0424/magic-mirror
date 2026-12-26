@@ -92,9 +92,11 @@ export function prepareMemoryMarkdown(markdown: string): { persona: string; chun
   return { persona: draft, chunks, contexts }
 }
 interface Options { repository: MemoryRepository; extract: MemoryExtractor; consolidate?: MemoryConsolidator; model(): Promise<string>; canRun(): boolean; report(reason: string): void; onChanged?(): void }
+const EMPTY_IMPORT: MemoryImportStatus = { state: 'empty', chunks: 0, processed: 0, saved: 0, persona: '', code: 'memory_import_empty' }
 /** One bounded import at a time, explicit operator scope, cancellable between every async boundary. */
 export class MemoryImporter {
-  private current: MemoryImportStatus = { state: 'empty', chunks: 0, processed: 0, saved: 0, persona: '', code: 'memory_import_empty' }
+  private current = { ...EMPTY_IMPORT }
+  private scope?: { avatarId: string; name: string }
   private staged?: { avatarId: string; name: string; chunks: string[]; contexts: HistoryRange[][] }
   private abort?: AbortController
   private running?: Promise<void>
@@ -103,10 +105,22 @@ export class MemoryImporter {
     this.consolidate = options.consolidate ?? createMemoryConsolidator({ repository: options.repository, extract: options.extract, report: options.report })
   }
   status(): MemoryImportStatus { return { ...this.current } }
-  owns(avatarId: string, name: string): boolean { return this.staged?.avatarId === avatarId && this.staged.name === name }
+  private inScope(avatarId: string, name: string): boolean {
+    return this.scope?.avatarId === avatarId && this.scope.name === name
+  }
+  statusFor(avatarId: string, name: string): MemoryImportStatus {
+    return this.inScope(avatarId, name) ? this.status() : { ...EMPTY_IMPORT }
+  }
+  cancelFor(avatarId: string, name: string): MemoryImportStatus {
+    return this.inScope(avatarId, name) ? this.cancel() : { ...EMPTY_IMPORT }
+  }
+  owns(avatarId: string, name: string): boolean {
+    return this.staged !== undefined && this.inScope(avatarId, name)
+  }
   stage(avatarId: string, name: string, markdown: string): MemoryImportStatus {
     if (this.running) throw Error('memory_import_busy')
     const plan = prepareMemoryMarkdown(markdown)
+    this.scope = { avatarId, name }
     this.staged = { avatarId, name, chunks: plan.chunks, contexts: plan.contexts }
     this.current = { state: 'staged', chunks: plan.chunks.length, processed: 0, saved: 0, persona: plan.persona, code: 'memory_import_staged' }
     if (plan.contexts.some(chunk => chunk.some(range => range.historical.headingsTruncated))) this.options.report('memory_import_heading_context_truncated')

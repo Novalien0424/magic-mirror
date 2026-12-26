@@ -34,6 +34,19 @@ describe('Main camera snapshot bounds', () => {
     return JSON.stringify({ type: 'snapshot', id, jpeg: image, width, height })
   }
 
+  it('requests reduced preview frames separately from full-resolution stills', async () => {
+    const f = fixture(), worker = f.children[0]!
+    for (const preview of [true, false]) {
+      const result = f.service.capture(preview)
+      const request = JSON.parse(worker.stdin.read().toString())
+      expect(request.type).toBe(preview ? 'preview' : 'capture')
+      const size = preview ? { width: 960, height: 540, sourceScale: 2 } : { width: 1920, height: 1080 }
+      worker.stdout.write(JSON.stringify({ type: 'snapshot', id: request.id, jpeg: jpeg(), ...size }) + '\n')
+      expect(await result).toMatchObject(size)
+    }
+    await f.service.stop()
+  })
+
   it.each([[1920, 1080], [1080, 1920]])('preserves a chunked 4 MiB JPEG at %sx%s', async (width, height) => {
     const f = fixture(), worker = f.children[0]!, result = f.service.capture()
     const { id } = JSON.parse(worker.stdin.read().toString())

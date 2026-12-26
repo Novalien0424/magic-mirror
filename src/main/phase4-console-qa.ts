@@ -357,6 +357,11 @@ export async function runPhase4ConsoleQa(input: Phase4QaInput): Promise<Phase4Qa
       await screenshot('console-finite-active.png', true)
       await wait("return status().includes(': completed.')")
       await mirrorWait("!document.querySelector('.scene-visual video')")
+      // DOM removal precedes compositor presentation. Allow the returning
+      // avatar to paint before taking the evidence frame.
+      await input.mirror.webContents.executeJavaScript(
+        'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))',
+      )
       await screenshot('console-finite-return.png', true)
       if (videoFades) {
         const measured = await input.mirror.webContents.executeJavaScript(`(()=>{const q=window.__fadeQa;clearInterval(q.timer);

@@ -30,7 +30,8 @@ function fixture() {
   const replace = vi.fn(async () => { order.push('replace') })
   const status = vi.fn()
   const watch = watchMicrophone({ stream: owned, mediaDevices: devices,
-    getConstraints: async () => true, replaceTrack: replace, onStatus: status })
+    getConstraints: async () => true, replaceTrack: replace,
+    releaseClones: track => { order.push(`release-clones:${(track as unknown as Track).id}`) }, onStatus: status })
   return { order, old, next, owned, devices, replace, status, watch }
 }
 afterEach(() => vi.useRealTimers())
@@ -40,7 +41,7 @@ describe('active microphone hotplug', () => {
     const f = fixture()
     f.old.dispatchEvent(new Event('ended'))
     await vi.advanceTimersByTimeAsync(1300)
-    expect(f.order).toEqual(['stop:old', 'acquire', 'replace'])
+    expect(f.order).toEqual(['release-clones:old', 'stop:old', 'acquire', 'replace'])
     expect(f.owned.getAudioTracks()).toEqual([f.next])
     expect(f.status).toHaveBeenLastCalledWith('microphone_recovery_ready')
     await f.watch.stop()

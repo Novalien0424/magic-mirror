@@ -43,6 +43,28 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
 }
 
 describe('MusicLoop playlist and lifecycle', () => {
+  it('does not start a native helper when STOP supersedes launch before its first await', async () => {
+    const f = await playerFixture()
+    const starting = f.player.start()
+    await f.player.stop()
+    expect(await starting).toBe(false)
+    expect(f.input.cached).not.toHaveBeenCalled()
+    expect(f.input.prepare).not.toHaveBeenCalled()
+    expect(f.input.report).not.toHaveBeenCalledWith('operator_loop_music_outputs_ready', expect.anything())
+  })
+
+  it('plays the first local track while a later availability probe is still pending', async () => {
+    const f = await playerFixture(['01-long.wav', '02.mp3'])
+    f.input.isLocal.mockImplementation(async (path, signal) => {
+      if (path.endsWith('01-long.wav')) return true
+      return new Promise<boolean>((_resolve, reject) => signal.addEventListener('abort', () => reject(Error('cancelled')), { once: true }))
+    })
+    expect(await f.player.start()).toBe(true)
+    expect(f.input.isLocal).toHaveBeenCalledTimes(2)
+    expect(f.input.prepare.mock.calls.map(call => call[0])).toEqual([join(f.folder, '01-long.wav')])
+    await f.player.stop()
+    expect(f.input.failed).not.toHaveBeenCalled()
+  })
   it('loads all 60 files in natural filename order, excludes non-audio, hidden files and symlink escapes', async () => {
     const f = await fixture(Array.from({ length: 60 }, (_, i) => `${i + 1}.mp3`))
     await writeFile(join(f.folder, 'video.mp4'), 'fixture')

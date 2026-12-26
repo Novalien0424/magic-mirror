@@ -79,6 +79,7 @@ Select the relevant mode rather than copying all cases into a new harness:
 | --- | --- |
 | `--lifecycle-live`, `--spells-live` | Synthetic text, actual provider/cue sequencing; no microphone/ASR acceptance. Spell cue/effect ordering follows current DECISIONS. |
 | `--live` | Configured provider with silent virtual mic; no physical conversation claim. |
+| `--operator-music` | Five isolated checks for avatar setup, native playback, invalid files, pending downloads and cancellation. Use `--operator-loop` for all 29 checks including window focus and transitions. |
 | `--profiles` | Real isolated authoring/Save/Publish/Dormant activation; no provider, Active-switch denial remains separate. |
 | `--cubism` | Motions/expressions/actual MOC parameters and replacement; hidden Mirror, no portrait. External Raven requires `MIRROR_CUBISM_QA_MODEL`; built-in Ren is insufficient. |
 | `--editor` | Console import/edit/validation/Test/Publish; hidden Mirror. |

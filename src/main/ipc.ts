@@ -1,3 +1,4 @@
+import { spokenCommandKey } from '../shared/spoken-command'
 import { LIVE_CONFIG } from '../shared/live-config'
 import { parseLiveSessionOffer } from './realtime/live-session-broker'
 import { getAudioPreferences, saveAudioPreferences } from './audio-preferences'
@@ -103,6 +104,7 @@ export const MIRROR_IPC_CHANNELS: MirrorChannelMap = Object.freeze({
   mediaSkill: 'mirror:media-skill',
   findMedia: 'mirror:find-media',
   searchYoutube: 'mirror:search-youtube',
+  setDeveloperMode: 'mirror:set-developer-mode',
   readDeveloperFrame: 'mirror:read-developer-frame',
   getSceneCatalog: 'mirror:get-scene-catalog',
   triggerScene: 'mirror:trigger-scene',
@@ -184,7 +186,7 @@ export interface RegisterIpcHandlersOptions {
   /** Release (true) or restore (false) the Dormant wake microphone around an online song. */
   readonly mediaWakeMicrophone?: (released: boolean) => unknown | PromiseLike<unknown>
   readonly searchYoutube?: import('./avatar/youtube-search').YoutubeSearch
-  readonly captureCamera?: () => Promise<CameraSnapshot | null>
+  readonly captureCamera?: (preview: boolean) => Promise<CameraSnapshot | null>
   /** Fits a camera question's picture to the Realtime connection; null when it cannot fit. */
   readonly fitCameraQuestionImage?: (frame: CameraSnapshot) => CameraSnapshot | null
   readonly mediaFolders?: (request: MediaFolderCommand) => Promise<MediaFoldersView>
@@ -1367,16 +1369,20 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     return config ? catalog?.avatars.find(a => a.id === catalog.activeAvatarId)?.experience ?? defaultExperience() : null
   }
   const sessionKey = () => { const snapshot = runtime.snapshot(); return snapshot.realtimeSessionId ? `${snapshot.realtimeSessionId}:${snapshot.sessionGeneration}` : null }
-  let cameraRequest: { key: string | null; pending: Promise<CameraSnapshot | null> } | undefined
-  const captureCamera = (): Promise<CameraSnapshot | null> => {
-    // A consented still can share the pending USB capture with the local preview.
-    // Keep no completed frame and never share a pending request across sessions.
+  let cameraRequest: { key: string | null; preview: boolean; pending: Promise<CameraSnapshot | null> } | undefined
+  const captureCamera = (preview = false): Promise<CameraSnapshot | null> => {
     const key = sessionKey()
-    if (cameraRequest && cameraRequest.key === key) return cameraRequest.pending
-    const pending = Promise.resolve().then(() => options.captureCamera?.()).then(frame => frame ?? null).finally(() => {
+    const previous = cameraRequest
+    if (previous?.key === key && previous.preview === preview) return previous.pending
+    // A still always needs its own full-resolution frame. Drop competing previews,
+    // and serialize a queued still behind the one USB owner without caching either.
+    if (previous && preview) return Promise.resolve(null)
+    const ready = previous ? previous.pending.catch(() => null) : Promise.resolve()
+    const pending = ready.then(() => key === sessionKey() && !options.isShuttingDown?.()
+      ? options.captureCamera?.(preview) : null).then(frame => frame ?? null).finally(() => {
       if (cameraRequest?.pending === pending) cameraRequest = undefined
     })
-    cameraRequest = { key, pending }
+    cameraRequest = { key, preview, pending }
     return pending
   }
   let pinnedExperience: { key: string, value: ReturnType<typeof liveExperience> } | undefined
@@ -1975,29 +1981,50 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     return frame
   })
 
-  ipcMain.handle(MIRROR_IPC_CHANNELS.readDeveloperFrame, async (event, ...args) => {
+  // The renderer reports a final command. Main independently checks whole-command
+  // equality and retains only the current session and sender, never the utterance.
+  const developerEnter = spokenCommandKey('進入工程模式'), developerExit = spokenCommandKey('退出工程模式')
+  let developerGrant: { identity: RealtimeSessionIdentity; sender: unknown; frame: unknown } | undefined
+  const inMagicSession = (identity: RealtimeSessionIdentity): boolean => {
+    const snapshot = runtime.snapshot()
+    return !options.isShuttingDown?.() && snapshot.lifecycle === 'active' && snapshot.realtimeSessionId === identity.realtimeSessionId
+      && snapshot.sessionGeneration === identity.sessionGeneration && options.mirrorMode?.get() === 'magic'
+      && options.mirrorMode.sessionMode(identity) === 'magic'
+  }
+  runtime.subscribe?.(() => {
+    if (developerGrant && !inMagicSession(developerGrant.identity)) developerGrant = undefined
+  })
+  options.mirrorMode?.subscribe(() => { developerGrant = undefined })
+  const developerIdentity = (event: unknown, candidate: unknown): RealtimeSessionIdentity | null => {
     const authorization = authorizeSender(event, 'mirror', windows)
     if (!authorization.ok) { senderRejected(telemetry, authorization.reason); return null }
-    const candidate = args[0]
     const realtimeSessionId = readProperty(candidate, 'realtimeSessionId')
     const sessionGeneration = readProperty(candidate, 'sessionGeneration')
-    if (args.length !== 1 || !exactKeys(candidate, ['realtimeSessionId', 'sessionGeneration'])
+    if (!exactKeys(candidate, ['realtimeSessionId', 'sessionGeneration'])
       || typeof realtimeSessionId !== 'string' || typeof sessionGeneration !== 'number'
       || !Number.isSafeInteger(sessionGeneration) || sessionGeneration <= 0) {
       payloadRejected(telemetry)
       return null
     }
-    const identity: RealtimeSessionIdentity = { realtimeSessionId, sessionGeneration }
-    const current = () => {
-      const snapshot = runtime.snapshot()
-      return !options.isShuttingDown?.() && snapshot.lifecycle === 'active' && snapshot.realtimeSessionId === realtimeSessionId
-        && snapshot.sessionGeneration === sessionGeneration && options.mirrorMode?.get() === 'magic'
-        && options.mirrorMode.sessionMode(identity) === 'magic'
-    }
-    if (!current()) return null
-    const frame = await captureCamera().catch(() => null)
-    if (!frame || !current() || !authorizeSender(event, 'mirror', windows).ok) return null
-    return frame
+    return { realtimeSessionId, sessionGeneration }
+  }
+  ipcMain.handle(MIRROR_IPC_CHANNELS.setDeveloperMode, (event, ...args) => {
+    const identity = developerIdentity(event, args[0])
+    if (!identity || !inMagicSession(identity)) return false
+    const command = args.length === 2 && typeof args[1] === 'string' && args[1].length <= 128 ? spokenCommandKey(args[1]) : ''
+    if (command !== developerEnter && command !== developerExit) { payloadRejected(telemetry); return false }
+    developerGrant = command === developerEnter
+      ? { identity, sender: senderFromEvent(event), frame: senderFrameFromEvent(event) } : undefined
+    return true
+  })
+  ipcMain.handle(MIRROR_IPC_CHANNELS.readDeveloperFrame, async (event, ...args) => {
+    const identity = developerIdentity(event, args[0])
+    const grant = developerGrant
+    if (args.length !== 1 || !identity || !grant || grant.sender !== senderFromEvent(event) || grant.frame !== senderFrameFromEvent(event)
+      || grant.identity.realtimeSessionId !== identity.realtimeSessionId || grant.identity.sessionGeneration !== identity.sessionGeneration
+      || !inMagicSession(identity)) return null
+    const frame = await captureCamera(true).catch(() => null)
+    return frame && grant === developerGrant && inMagicSession(identity) && authorizeSender(event, 'mirror', windows).ok ? frame : null
   })
 
   for (const source of ['local', 'youtube'] as const) ipcMain.handle(source === 'local' ? MIRROR_IPC_CHANNELS.findMedia : MIRROR_IPC_CHANNELS.searchYoutube, async (event, ...args) => {

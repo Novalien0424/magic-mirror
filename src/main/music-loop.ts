@@ -10,6 +10,7 @@ export const MUSIC_LOOP_MAX_BYTES = 200_000_000
 export const MUSIC_ORDER_WAIT_MS = 15_000
 /** Consecutive 12 s playback stalls (no finished pass between them) before a song sits out the session. */
 export const MUSIC_STALL_LIMIT = 3
+const MUSIC_METADATA_CONCURRENCY = 4
 const byName = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true })
 const folderName = (name: string) => !!name && !name.startsWith('.') && !/[/\\]/.test(name) && name !== '..'
 
@@ -59,13 +60,22 @@ export async function musicLoopFiles(shared: string | undefined, folder: 'MusicL
       if (depth === 0) throw subfolder !== undefined ? Error('operator_loop_music_folder_unavailable') : error
       skipped(); return
     }
-    for (const entry of entries.sort((a, b) => byName(a.name, b.name))) {
-      if (++visited > 10000) throw Error('operator_loop_music_folder_limit')
-      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue
-      const path = join(directory, entry.name)
-      try { if (await realpath(path) !== path) continue } catch { skipped(); continue }
-      if (entry.isDirectory()) { if (recursive) await walk(path, depth + 1) }
-      else if (entry.isFile() && AUDIO[extname(entry.name).toLowerCase()]) files.push(path)
+    visited += entries.length
+    if (visited > 10000) throw Error('operator_loop_music_folder_limit')
+    entries.sort((a, b) => byName(a.name, b.name))
+    for (let i = 0; i < entries.length; i += MUSIC_METADATA_CONCURRENCY) {
+      const paths = await Promise.all(entries.slice(i, i + MUSIC_METADATA_CONCURRENCY).map(async entry => {
+        if (entry.name.startsWith('.') || entry.isSymbolicLink()) return
+        const descend = entry.isDirectory() && recursive
+        if (!descend && !(entry.isFile() && AUDIO[extname(entry.name).toLowerCase()])) return
+        const path = join(directory, entry.name)
+        try { if (await realpath(path) === path) return { path, descend } } catch { skipped() }
+      }))
+      for (const item of paths) {
+        if (!item) continue
+        if (item.descend) await walk(item.path, depth + 1)
+        else files.push(item.path)
+      }
     }
   }
   await walk(root, 0)
@@ -127,8 +137,14 @@ export function createMusicLoop(input: {
   }
   /** `resume` is the song a restarted helper was playing: playback continues after it. */
   const launch = async (resume?: string): Promise<boolean> => {
-    await stop()
-    const run = revision, cancellation = new AbortController(); abort = cancellation
+    const release = stop()
+    const run = revision
+    try { await release } catch (error) {
+      if (run !== revision) return false
+      throw error
+    }
+    if (run !== revision) return false
+    const cancellation = new AbortController(); abort = cancellation
     // onDisk: the source is already on this Mac (Google Drive "Available offline"), so its cache copy is quick.
     // stalls: consecutive playback stalls; a stalled song is retried later, not banned at once.
     type Track = { path: string; size: number; mtime: number; local?: string; status: 'pending' | 'ready' | 'failed'; onDisk?: boolean; stalls?: number }
@@ -137,18 +153,25 @@ export function createMusicLoop(input: {
     try {
       const files = (await musicLoopFiles(await input.sharedRoot(), input.folder, () => report('operator_loop_music_folder_skipped'), input.subfolder?.()))
         .filter(path => input.select?.(path) ?? true)
-      for (const path of files) {
-        if (run !== revision) return false
+      const inspect = async (path: string): Promise<Track | undefined> => {
         try {
           const stat = await lstat(path)
+          if (run !== revision) return
           if (!stat.isFile() || stat.size === 0 || await realpath(path) !== path) throw Error()
+          if (run !== revision) return
           if (stat.size > MUSIC_LOOP_MAX_BYTES) {
-            oversized++; report('operator_loop_music_oversize_skipped', { bytes: stat.size, limit: MUSIC_LOOP_MAX_BYTES }); continue
+            oversized++; report('operator_loop_music_oversize_skipped', { bytes: stat.size, limit: MUSIC_LOOP_MAX_BYTES }); return
           }
           const local = await input.cached?.(path, stat.size, stat.mtimeMs)
-          tracks.push({ path, size: stat.size, mtime: stat.mtimeMs, local, status: local ? 'ready' : 'pending' })
-        } catch { report('operator_loop_music_file_skipped') }
+          return { path, size: stat.size, mtime: stat.mtimeMs, local, status: local ? 'ready' : 'pending' }
+        } catch { if (run === revision) report('operator_loop_music_file_skipped') }
       }
+      for (let i = 0; i < files.length; i += MUSIC_METADATA_CONCURRENCY) {
+        if (run !== revision) return false
+        const inspected = await Promise.all(files.slice(i, i + MUSIC_METADATA_CONCURRENCY).map(inspect))
+        for (const track of inspected) if (track) tracks.push(track)
+      }
+      if (run !== revision) return false
       if (!tracks.length) throw Error(oversized === files.length ? 'operator_loop_music_all_oversize' : 'operator_loop_music_no_playable_tracks')
     } catch (error) {
       if (run !== revision) return false
@@ -287,28 +310,17 @@ export function createMusicLoop(input: {
         } else if (event.event === 'failed') {
           fail(typeof event.reason === 'string' && /^operator_loop_music_[a-z_]+$/.test(event.reason) ? event.reason : 'operator_loop_music_player_failed', restart)
         }
-      } catch { fail('operator_loop_music_protocol_invalid') }
+      } catch { if (run === revision) fail('operator_loop_music_protocol_invalid') }
     })
     process.on('error', () => { if (run === revision) fail('operator_loop_music_player_unavailable', restart) })
     process.stdin.on('error', () => { if (run === revision) fail('operator_loop_music_player_unavailable', restart) })
     process.on('exit', () => { if (run === revision) fail('operator_loop_music_player_exited', restart) })
     preparation = (async () => {
-      const local: Track[] = [], remote: Track[] = []
-      // All cache hits are already playable. Probe source metadata without downloading.
-      for (const track of tracks.filter(t => t.status === 'pending')) {
-        if (run !== revision) return
-        let available = false
-        try { available = await input.isLocal?.(track.path, cancellation.signal) ?? false }
-        catch { if (run === revision) report('operator_loop_music_availability_unknown') }
-        track.onDisk = available
-        ;(available ? local : remote).push(track)
-      }
-      // Classification decides waiting (on disk) or skipping (cloud-only) for the next song.
-      state(); void next()
-      for (const track of [...local, ...remote]) {
+      const copy = async (track: Track) => {
         if (run !== revision) return
         try {
           if (!await unchanged(track)) throw Error()
+          if (run !== revision) return
           const prepared = await input.prepare(track.path, track.size, track.mtime, cancellation.signal)
           if (run !== revision) return
           if (!await unchanged(track)) throw Error()
@@ -319,6 +331,42 @@ export function createMusicLoop(input: {
           track.status = 'failed'; report('operator_loop_music_download_failed')
         }
         state(); void next()
+      }
+      const probe = async (track: Track) => {
+        try { track.onDisk = await input.isLocal?.(track.path, cancellation.signal) ?? false }
+        catch {
+          if (run === revision) report('operator_loop_music_availability_unknown')
+          track.onDisk = false
+        }
+        return track
+      }
+      const pending = tracks.filter(track => track.status === 'pending'), remote: Track[] = []
+      let localCopies = Promise.resolve(), firstCloudCopy = Promise.resolve(), localFound = false
+      for (let i = 0; i < pending.length; i += MUSIC_METADATA_CONCURRENCY) {
+        if (run !== revision) break
+        const probes = pending.slice(i, i + MUSIC_METADATA_CONCURRENCY).map(probe)
+        // Keep filename order for local copies, and start each as its result
+        // arrives so a slow probe of a later file cannot delay the first song.
+        for (const result of probes) {
+          const track = await result
+          if (run !== revision) continue
+          if (track.onDisk) {
+            localFound = true
+            localCopies = localCopies.then(() => copy(track))
+          } else remote.push(track)
+        }
+        if (run === revision && !localFound) void next()
+        // A cloud-only opening can start one download while later sources are
+        // still being classified. Local preparation has its own serial queue.
+        if (i === 0 && run === revision && !localFound && !tracks.some(track => track.status === 'ready')) {
+          const firstCloud = remote.shift()
+          if (firstCloud) firstCloudCopy = copy(firstCloud)
+        }
+      }
+      await Promise.all([localCopies, firstCloudCopy])
+      for (const track of remote) {
+        if (run !== revision) break
+        await copy(track)
       }
     })().catch(() => { if (run === revision) fail('operator_loop_music_prepare_failed') })
     return firstPlayed

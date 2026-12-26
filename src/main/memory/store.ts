@@ -199,7 +199,7 @@ export class MemoryStore {
       const existing = this.row(database, scope, topicKey)
       const now = new Date().toISOString()
       const record: Proposal = { topicKey, topic: topic.trim(), text, kind: existing?.kind ?? 'fact',
-        state: existing?.state ?? 'active', eventAt: existing?.event_at ?? now, sources: [],
+        state: existing?.state === 'resolved' ? 'resolved' : 'active', eventAt: existing?.event_at ?? now, sources: [],
         expectedRevision: existing?.revision ?? null, keepInMind: existing?.keep_in_mind === 1 }
       if (existing) this.deleteRows(database, this.descendants(database, existing.id))
       const entry = this.write(database, scope, record, existing?.id ?? randomUUID(), (existing?.revision ?? 0) + 1, now)
@@ -227,8 +227,9 @@ export class MemoryStore {
     return this.useDatabase(database => {
       const scope = this.scope(database, label)
       if (!scope || !this.readable(scope)) return []
+      const supported = this.dependencyValidator(database)
       const rows = keys.map(topic => this.row(database, scope, topic)).filter((row): row is EntryRow => !!row)
-      return rows.filter(row => this.supported(database, row.id)).map(entryFor)
+      return rows.filter(row => supported(row.id)).map(entryFor)
     })
   }
 
@@ -238,8 +239,9 @@ export class MemoryStore {
     return this.useDatabase(database => {
       const scope = this.scope(database, label)
       if (!scope || !this.readable(scope)) return []
+      const supported = this.dependencyValidator(database)
       const candidates = query.trim() ? this.search(database, scope, query, RECALL_LIMIT) : this.recent(database, scope, RECALL_LIMIT)
-      return bounded(candidates.filter(row => this.supported(database, row.id)).map(entryFor))
+      return bounded(candidates.filter(row => supported(row.id)).map(entryFor))
     })
   }
 
@@ -291,19 +293,20 @@ export class MemoryStore {
       const scope = this.scope(database, label, true)!
       if (database.prepare('SELECT 1 FROM memory_operations WHERE owner_id = ? AND operation_id = ?').get(scope.ownerId, commit.operationId)) return 'duplicate'
       if (scope.mode === 'off' || scope.mode !== 'automatic' && commit.origin !== 'import' || scope.cleanupRequired || scope.epoch !== commit.epoch) return 'stale'
+      const supported = this.dependencyValidator(database)
       const targets = new Map(proposals.map(record => [record.topicKey, this.row(database, scope, record.topicKey)]))
       const sources = new Map(Object.entries(commit.sourceRevisions ?? {}).map(([topic, revision]) => [normalized(topic, 120), revision]))
       for (const proposal of proposals) {
         const target = targets.get(proposal.topicKey)
         if ((target?.revision ?? null) !== proposal.expectedRevision) return 'stale'
         if (proposal.sources.some(source => !targets.has(source) && (!Number.isSafeInteger(sources.get(source)) || this.row(database, scope, source)?.revision !== sources.get(source)))) return 'stale'
-        if (target && !this.supported(database, target.id)) return 'stale'
+        if (target && !supported(target.id)) return 'stale'
       }
       const ids = new Map(proposals.map(record => [record.topicKey, targets.get(record.topicKey)?.id ?? randomUUID()]))
       const revisions = new Map<string, number>()
       for (const source of sources.keys()) if (!targets.has(source)) {
         const row = this.row(database, scope, source)
-        if (!row || !this.supported(database, row.id)) return 'stale'
+        if (!row || !supported(row.id)) return 'stale'
         ids.set(source, row.id); revisions.set(source, row.revision)
       }
       const changedTopics = new Set(proposals.filter(record => {
@@ -359,6 +362,7 @@ export class MemoryStore {
     return this.useDatabase(database => {
       const scope = this.scope(database, label)
       if (!scope || !this.readable(scope)) return []
+      const supported = this.dependencyValidator(database)
       const current = database.prepare(`SELECT * FROM memory_entries WHERE owner_key = ? AND state = 'active'
         AND (kind IN ('fact', 'commitment') OR keep_in_mind = 1)
         ORDER BY keep_in_mind DESC, CASE kind WHEN 'commitment' THEN 0 ELSE 1 END, updated_at DESC, id LIMIT ?`)
@@ -367,10 +371,10 @@ export class MemoryStore {
         ORDER BY CASE WHEN length(event_at) = 10 THEN event_at ELSE date(event_at, '+8 hours') END DESC,
         CASE WHEN length(event_at) = 10 THEN NULL ELSE julianday(event_at) END DESC,
         updated_at DESC, id LIMIT ?`).all(scope.ownerId, RECALL_LIMIT) as unknown as EntryRow[]
-      const episode = episodes.find(row => this.supported(database, row.id) && bounded([entryFor(row)], BRIEF_BYTES).length)
+      const episode = episodes.find(row => supported(row.id) && bounded([entryFor(row)], BRIEF_BYTES).length)
       const entries = episode ? [entryFor(episode)] : []
       for (const row of current) {
-        if (row.id === episode?.id || !this.supported(database, row.id)) continue
+        if (row.id === episode?.id || !supported(row.id)) continue
         const entry = entryFor(row)
         if (Buffer.byteLength(JSON.stringify([...entries, entry]), 'utf8') <= BRIEF_BYTES) entries.push(entry)
       }
@@ -386,11 +390,12 @@ export class MemoryStore {
       const scope = this.scope(database, label)
       if (!scope) return { entries: [], incomplete: false }
       if (!this.readable(scope)) return { entries: [], incomplete: true }
+      const supported = this.dependencyValidator(database)
       const candidates = new Map<string, { row: EntryRow; score: number }>()
       const terms = searchTerms(query)
       const lexical = query.trim() ? this.search(database, scope, query, LIST_LIMIT) : this.recent(database, scope, RECALL_LIMIT)
       for (const row of lexical) {
-        if (row.state === 'superseded' || !this.supported(database, row.id)) continue
+        if (row.state === 'superseded' || !supported(row.id)) continue
         const indexed = new Set(searchTerms(`${row.topic} ${row.text}`))
         const overlap = terms.length ? terms.filter(term => indexed.has(term)).length / terms.length : 1
         if (overlap >= 0.25) candidates.set(row.id, { row, score: 0.20 + overlap * 0.05 })
@@ -407,7 +412,7 @@ export class MemoryStore {
         while (!incomplete) {
           const rows = missing.all(embedding.version, vector.length, scope.ownerId, missingCursor, SCAN_BATCH)
           if (!rows.length) break
-          if (rows.some(row => this.supported(database, row.id as string))) { incomplete = true; break }
+          if (rows.some(row => supported(row.id as string))) { incomplete = true; break }
           missingCursor = rows.at(-1)!.rowid as number
         }
         if (dimension === vector.length) {
@@ -420,7 +425,7 @@ export class MemoryStore {
             if (!batch.length) break
             for (const row of batch) {
               cursor = row.rowid
-              if (!this.supported(database, row.id)) continue
+              if (!supported(row.id)) continue
               const values = decodeVector(row.vector, vector.length)
               if (!values) { incomplete = true; continue }
               const score = values.reduce((sum, value, index) => sum + value * vector[index], 0)
@@ -445,6 +450,7 @@ export class MemoryStore {
     validated(version, 128)
     if (!Number.isSafeInteger(limit) || limit < 0) throw new MemoryFailure('memory_invalid_input')
     return this.useDatabase(database => {
+      const supported = this.dependencyValidator(database)
       const maximum = Math.min(limit, LIST_LIMIT), records: IndexRecord[] = []
       const scan = database.prepare(`SELECT e.* FROM memory_entries e JOIN memory_scopes s ON s.owner_id = e.owner_key
         LEFT JOIN memory_vectors v ON v.entry_id = e.id AND v.revision = e.revision AND v.version = ?
@@ -456,7 +462,7 @@ export class MemoryStore {
         if (!rows.length) break
         for (const row of rows) {
           cursor = row.rowid
-          if (this.supported(database, row.id)) records.push({ avatarId: row.avatar_id, name: row.owner_name, entry: entryFor(row), revision: row.revision })
+          if (supported(row.id)) records.push({ avatarId: row.avatar_id, name: row.owner_name, entry: entryFor(row), revision: row.revision })
           if (records.length === maximum) break
         }
       }
@@ -472,8 +478,9 @@ export class MemoryStore {
     return this.useDatabase(database => transaction(database, () => {
       const scope = this.scope(database, label)
       if (!scope || !this.readable(scope)) return false
+      const supported = this.dependencyValidator(database)
       const row = database.prepare('SELECT * FROM memory_entries WHERE owner_key = ? AND id = ? AND revision = ?').get(scope.ownerId, id, revision) as unknown as EntryRow | undefined
-      if (!row || row.state === 'superseded' || !this.supported(database, id)) return false
+      if (!row || row.state === 'superseded' || !supported(id)) return false
       const dimension = database.prepare('SELECT dimensions FROM memory_embedding_versions WHERE version = ?').get(embedding.version)?.dimensions
       if (dimension !== undefined && dimension !== vector.length) throw new MemoryFailure('memory_invalid_input')
       database.prepare('INSERT OR IGNORE INTO memory_embedding_versions (version, dimensions) VALUES (?, ?)').run(embedding.version, vector.length)
@@ -527,12 +534,40 @@ export class MemoryStore {
     return database.prepare('SELECT * FROM memory_entries WHERE avatar_id = ? AND owner_key = ? ORDER BY updated_at DESC, id LIMIT ?')
       .all(scope.avatarId, scope.ownerId, limit) as unknown as EntryRow[]
   }
-  private supported(database: DatabaseSync, id: string, ancestors = new Set<string>()): boolean {
-    if (ancestors.has(id) || ancestors.size >= 64) return false
-    const dependencies = database.prepare(`SELECT d.source_id, d.source_revision, e.revision FROM memory_dependencies d
-      LEFT JOIN memory_entries e ON e.id = d.source_id WHERE d.dependent_id = ?`).all(id)
-    const next = new Set([...ancestors, id])
-    return dependencies.every(row => row.revision === row.source_revision && this.supported(database, row.source_id as string, next))
+  private dependencyValidator(database: DatabaseSync): (id: string) => boolean {
+    const sources = database.prepare(`SELECT d.source_id, d.source_revision, e.revision FROM memory_dependencies d
+      LEFT JOIN memory_entries e ON e.id = d.source_id WHERE d.dependent_id = ?`)
+    type Dependency = { source_id: string; source_revision: number; revision: number | null }
+    const heights = new Map<string, number>()
+    // Height preserves the path-depth limit even when callers share cached subgraphs.
+    // Infinity means cyclic, stale, missing a source, or deeper than the limit.
+    const frame = (id: string) => ({ id, sources: sources.all(id) as unknown as Dependency[], index: 0, height: 1 })
+    return id => {
+      if (heights.has(id)) return Number.isFinite(heights.get(id))
+      const stack = [frame(id)]
+      const visiting = new Set([id])
+      while (stack.length) {
+        const current = stack.at(-1)!
+        const source = current.sources[current.index]
+        if (!source || current.height > 64) {
+          heights.set(current.id, current.height > 64 ? Infinity : current.height)
+          visiting.delete(current.id)
+          stack.pop()
+        } else if (source.revision !== source.source_revision || visiting.has(source.source_id)) {
+          current.height = Infinity
+        } else {
+          const height = heights.get(source.source_id)
+          if (height === undefined) {
+            visiting.add(source.source_id)
+            stack.push(frame(source.source_id))
+          } else {
+            current.height = Math.max(current.height, height + 1)
+            current.index++
+          }
+        }
+      }
+      return Number.isFinite(heights.get(id))
+    }
   }
   private descendants(database: DatabaseSync, id: string): Set<string> {
     return new Set(database.prepare(`WITH RECURSIVE affected(id) AS (

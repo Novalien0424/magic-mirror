@@ -84,7 +84,20 @@ precondition(cameraFrameDimensionsMatch(1280, 720, 1280, 720, 1280, 720))
     // The still reports where each clear face is, clipped to the picture (owner 11-15: several people allowed).
     expect(source).toContain('snapshot["faces"] = (faces.results ?? []).filter { $0.confidence >= 0.65 }')
     expect(source).toContain('face.boundingBox.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))')
-    expect(source).not.toContain('source.transformed(')
+    const sizing = source.slice(source.indexOf('let reduced = preview'), source.indexOf('guard let jpeg = imageContext.jpegRepresentation'))
+    expect(sizing).toContain(' : source')
+    const preview = spawnSync('xcrun', ['swift', '-e', `
+import CoreImage
+for preview in [true, false] {
+  for (width, height) in [(1920,1080), (1080,1920), (640,480)] {
+    let source = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+    ${sizing}
+    let scale = preview && max(width, height) > 960 ? 2 : 1
+    precondition(Int(image.extent.width) == width / scale && Int(image.extent.height) == height / scale)
+  }
+}
+`], { encoding: 'utf8', timeout: 20000 })
+    expect(preview.status, preview.stderr).toBe(0)
     expect(source.indexOf('cameraFrameDimensionsMatch(CVPixelBufferGetWidth')).toBeLessThan(source.indexOf('lastFrame = now\n'))
   }, 25_000)
 

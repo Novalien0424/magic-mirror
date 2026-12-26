@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ConsoleBridge } from '../../shared/bridge'
 import type { MemoryEntry, MemoryConsoleRequest, MemoryMode, MemoryImportStatus } from '../../shared/memory'
 
@@ -11,6 +11,8 @@ export function MemoryPanel({ bridge, avatarId, onEditingChange }: { bridge: Con
   const [confirmOff, setConfirmOff] = useState(false)
   const [importStatus, setImportStatus] = useState<MemoryImportStatus | null>(null)
   const generation = useRef(0)
+  const importGeneration = useRef(0)
+  const importRequest = useRef<number | null>(null)
   const listTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const clear = () => { setTopic(''); setText(''); setEditing(false); setDeleting('') }
   async function run(action: MemoryConsoleRequest['action'], deleteTopic = '', policy?: MemoryMode): Promise<void> {
@@ -33,11 +35,16 @@ export function MemoryPanel({ bridge, avatarId, onEditingChange }: { bridge: Con
   }
   async function importAction(action: 'pick' | 'start' | 'status' | 'cancel'): Promise<void> {
     if (!bridge?.memoryImport) return
+    if (action === 'status' && importRequest.current !== null) return
+    const request = ++importGeneration.current
+    importRequest.current = request
     try {
       const result = await bridge.memoryImport({ action, avatarId, name: name.trim() })
+      if (request !== importGeneration.current) return
       setImportStatus(result)
       if (result.state === 'complete' || result.state === 'cancelled' || result.state === 'failed') void run('list')
-    } catch { setMessage('Import service unavailable.') }
+    } catch { if (request === importGeneration.current) setMessage('Import service unavailable.') }
+    finally { if (importRequest.current === request) importRequest.current = null }
   }
   useEffect(() => {
     if (importStatus?.state !== 'running') return
@@ -49,7 +56,10 @@ export function MemoryPanel({ bridge, avatarId, onEditingChange }: { bridge: Con
     const timer = setTimeout(() => { void run('list') }, 180); listTimer.current = timer
     return () => { clearTimeout(timer); generation.current++ }
   }, [avatarId, name, query, bridge])
-  useEffect(() => { clear(); setImportStatus(null); setConfirmOff(false) }, [avatarId, name])
+  useLayoutEffect(() => {
+    clear(); setImportStatus(null); setConfirmOff(false)
+    return () => { importGeneration.current++; importRequest.current = null }
+  }, [avatarId, name, bridge])
   const importing = importStatus?.state === 'running'
   const dirty = !!topic || !!text
   useEffect(() => { onEditingChange?.(dirty || !!importing || importStatus?.state === 'staged'); return () => onEditingChange?.(false) }, [dirty, importing, importStatus?.state, onEditingChange])

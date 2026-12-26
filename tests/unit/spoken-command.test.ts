@@ -118,3 +118,11 @@ describe('play requests for the online-song fallback', () => {
       '"Play a YouTube video"', 'Search YouTube for the quote "and play it"']) expect(matchPlayRequest(text), text).toBe(false)
   })
 })
+
+it('treats quoted playback verbs as content in multilingual searches', () => {
+  for (const title of ['「播放」', '“播放”', '『播放』', '‘播放’', '«播放»', '＂播放＂', '播「歌」放']) {
+    expect(matchPlayRequest('Search YouTube for ' + title)).toBe(false)
+    expect(matchPlayRequest('幫我播放' + title)).toBe(true)
+  }
+  expect(spokenCommandKey('🎵🎶')).toBe('x:🎵|x:🎶')
+})

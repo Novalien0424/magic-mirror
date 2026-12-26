@@ -598,6 +598,12 @@ const bridge: MirrorBridge = {
     return isCameraSnapshot(frame) ? frame : null
   },
 
+  async setDeveloperMode(identity, transcript) {
+    return await ipcRenderer.invoke('mirror:set-developer-mode', {
+      realtimeSessionId: identity.realtimeSessionId, sessionGeneration: identity.sessionGeneration,
+    }, transcript) === true
+  },
+
   async readDeveloperFrame(identity) {
     if (!identity || typeof identity.realtimeSessionId !== 'string'
       || !Number.isSafeInteger(identity.sessionGeneration) || identity.sessionGeneration <= 0) return null

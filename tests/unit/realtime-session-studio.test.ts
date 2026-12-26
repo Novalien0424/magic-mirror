@@ -369,7 +369,7 @@ describe('Portrait Studio in the Realtime session', () => {
       p.event({ type: 'response.created', response: { id: 'answer' } })
       expect(p.sent).not.toContainEqual({ type: 'response.cancel', response_id: 'answer' })
       start('exit'); final('exit', '退出工程模式')
-      expect(onDeveloperMode.mock.calls).toEqual(defaultMode === 'magic' ? [[true, ID], [false, ID]] : [])
+      expect(onDeveloperMode.mock.calls).toEqual(defaultMode === 'magic' ? [[true, ID, '進入工程模式。'], [false, ID, '退出工程模式']] : [])
       if (defaultMode === 'magic') {
         await vi.waitFor(() => expect(memoryInput).toHaveBeenCalledWith('control', 'exit', '', ID))
         expect(memoryInput).not.toHaveBeenCalledWith('complete', 'enter', expect.anything(), ID)

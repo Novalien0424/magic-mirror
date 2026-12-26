@@ -14,7 +14,7 @@ import { runOperatorLoopQa } from './operator-loop-qa'
 import { runDanceFloorQa } from './dance-floor-qa'
 
 type QaWindow = Pick<BrowserWindow, 'capturePage' | 'webContents' | 'getSize' | 'setSize'
-  | 'getBounds' | 'setBounds' | 'isVisible' | 'isFocused' | 'isAlwaysOnTop' | 'hide'
+  | 'getBounds' | 'setBounds' | 'focus' | 'isVisible' | 'isFocused' | 'isAlwaysOnTop' | 'hide'
   | 'minimize' | 'isMinimized' | 'maximize' | 'isMaximized'>
 
 export interface Phase4QaEvidence {

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ConsoleBridge } from '../../shared/bridge'
 import type { MirrorMode, StudioAuthStatus, StudioConsoleCommand, StudioConsoleResult, StudioConsoleStatus, StudioOutcome, StudioPhase } from '../../shared/portrait-studio'
 import { HelpButton } from './HelpButton'
+import { withStatusTimeout } from './runtime-poll'
 import { ReasonDetail } from './reason-copy'
 
 export const STUDIO_LOGIN_COMMAND = 'npm run chatgpt:login'
@@ -101,10 +102,13 @@ export const safePreviewUrl = (value: unknown): string | null =>
   typeof value === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : null
 
 type Failure = { error: string; reason: string }
-async function call(bridge: StudioBridge, command: StudioConsoleCommand): Promise<StudioConsoleResult | Failure> {
-  if (!bridge?.studio) return { error: 'studio_console_unavailable', reason: 'cause=bridge_missing' }
+export async function callStudio(bridge: StudioBridge, command: StudioConsoleCommand): Promise<StudioConsoleResult | Failure> {
+  const studio = bridge?.studio
+  if (!studio) return { error: 'studio_console_unavailable', reason: 'cause=bridge_missing' }
   try {
-    const response = await bridge.studio(command)
+    const response = command.action === 'status'
+      ? await withStatusTimeout(() => studio(command))
+      : await studio(command)
     return response.ok ? response.value : { error: response.error, reason: response.reason }
   } catch { return { error: 'studio_console_unavailable', reason: 'cause=bridge_failed' } }
 }
@@ -143,7 +147,7 @@ export function StudioStatusPanel({ bridge, visible = true, initialStatus = null
   const refresh = useCallback(async (): Promise<void> => {
     if (!bridge?.studio) return
     setLoading(true)
-    const result = await call(bridge, { action: 'status' })
+    const result = await callStudio(bridge, { action: 'status' })
     if (!mounted.current) return
     setLoading(false)
     if (failed(result)) setFailure(result)
@@ -162,7 +166,7 @@ export function StudioStatusPanel({ bridge, visible = true, initialStatus = null
     if (!bridge?.studio || busy) return
     const startedAt = Date.now()
     setNow(startedAt); setTest({ kind: 'busy', startedAt })
-    const result = await call(bridge, { action: 'test' })
+    const result = await callStudio(bridge, { action: 'test' })
     if (!mounted.current) return
     if (failed(result)) { setFailure(result); setTest({ kind: 'failed', code: undefined, elapsedMs: Date.now() - startedAt }); return }
     setStatus(result.status)
@@ -243,7 +247,7 @@ export function StudioServiceSummary({ bridge, visible, onOpen }: { bridge: Stud
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const refresh = useCallback(async (): Promise<void> => {
     if (!bridge?.studio) return
-    const result = await call(bridge, { action: 'status' })
+    const result = await callStudio(bridge, { action: 'status' })
     if (!mounted.current) return
     if (failed(result)) setFailure(result)
     else { setFailure(null); setStatus(result.status) }
@@ -282,6 +286,7 @@ export function StudioLiveControls({ bridge, bridgeAvailable, lifecycle, visible
   const setMessage = (next: LiveMessage): void => { if (onMessage) onMessage(next); else setOwnMessage(next) }
   const mounted = useRef(true)
   const polling = useRef(false)
+  const revision = useRef(0)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const available = bridgeAvailable && !!bridge?.studio
   const active = lifecycle === 'active'
@@ -290,11 +295,13 @@ export function StudioLiveControls({ bridge, bridgeAvailable, lifecycle, visible
   const refresh = useCallback(async (): Promise<void> => {
     if (!bridge?.studio || polling.current) return
     polling.current = true
-    const result = await call(bridge, { action: 'status' })
-    polling.current = false
-    if (!mounted.current) return
-    if (failed(result)) setReadFailure(result)
-    else { setReadFailure(null); show(result.status) }
+    const started = revision.current
+    try {
+      const result = await callStudio(bridge, { action: 'status' })
+      if (!mounted.current || started !== revision.current) return
+      if (failed(result)) { setStatus(null); setReadFailure(result) }
+      else { setReadFailure(null); show(result.status) }
+    } finally { polling.current = false }
   }, [bridge])
   // Lifecycle changes refresh too: a Stream Deck switch happens while the Console is hidden.
   useEffect(() => {
@@ -308,10 +315,12 @@ export function StudioLiveControls({ bridge, bridgeAvailable, lifecycle, visible
   const run = async (command: StudioConsoleCommand): Promise<void> => {
     if (!bridge?.studio || busy) return
     setBusy(true)
-    const result = await call(bridge, command)
+    const result = await callStudio(bridge, command)
     if (!mounted.current) return
     setBusy(false)
+    revision.current++
     if (failed(result)) { setMessage({ tone: 'failed', text: `Interactive Studio request failed (${result.error}).` }); return }
+    setReadFailure(null)
     show(result.status)
     if (result.action) setMessage({ tone: outcomeTone(result.action.status), text: studioActionText(result.action.code),
       ...(command.action === 'mode' && result.status.mirrorMode === command.mode ? { mirrorMode: command.mode } : {}) })

@@ -15,7 +15,7 @@ process.once('exit', releaseOwner)
 assertElectronStopped()
 const modes = ['--music-only', '--lifecycle-live', '--spells-live', '--video-fades', '--live', '--manual', '--editor', '--console', '--cubism', '--profiles', '--audio', '--field-help', '--active-bgm', '--ritual', '--operator-loop', '--media-skill', '--media-skill-functional', '--memory', '--memory-live', '--memory-conversation', '--studio-journey', '--web-console']
 const args = process.argv.slice(2)
-modes.push('--dance-floor')
+modes.push('--dance-floor', '--operator-music')
 if (args.some(arg => !modes.includes(arg)) || args.length > 1) {
   throw new Error('phase4_qa_mode_invalid')
 }
@@ -30,7 +30,8 @@ const profileOnly = process.argv.includes('--profiles')
 const audioOnly = process.argv.includes('--audio')
 const activeBgmOnly = process.argv.includes('--active-bgm')
 const ritualOnly = process.argv.includes('--ritual')
-const operatorLoopOnly = process.argv.includes('--operator-loop')
+const operatorMusic = process.argv.includes('--operator-music')
+const operatorLoopOnly = operatorMusic || process.argv.includes('--operator-loop')
 const danceFloorOnly = process.argv.includes('--dance-floor')
 const mediaSkillFunctional = process.argv.includes('--media-skill-functional')
 const mediaSkillOnly = process.argv.includes('--media-skill') || mediaSkillFunctional
@@ -338,6 +339,7 @@ const environment = {
   MIRROR_AUDIO_VOLUME_QA: audioOnly ? '1' : '0',
   MIRROR_ACTIVE_BGM_QA: activeBgmOnly ? '1' : '0',
   MIRROR_REFLECTIVE_RITUAL_QA: ritualOnly ? '1' : '0',
+  MIRROR_OPERATOR_MUSIC_QA: operatorMusic ? '1' : '0',
   MIRROR_OPERATOR_LOOP_QA: operatorLoopOnly ? '1' : '0',
   MIRROR_DANCE_FLOOR_QA: danceFloorOnly ? '1' : '0',
   MIRROR_MEDIA_SKILL_QA: mediaSkillOnly ? '1' : '0',

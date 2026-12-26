@@ -9,6 +9,7 @@ Use [PROGRESS](../../../PROGRESS.md) for relevant cases and unresolved evidence.
 
 | Task | Read |
 |---|---|
+| Check wake, voice, memory, playback, preview, Studio and launch regressions | [runtime review](references/runtime-review.md) |
 | Select visual/text/virtual-mic/physical evidence, permission coverage and build | [modes](references/modes.md) |
 | Extend rendered controls, native-picker substitution or display assertions | [interaction](references/interaction.md) |
 | Inspect captured images, framing, motion, media or failure evidence | [visual evidence](references/visual-evidence.md) |

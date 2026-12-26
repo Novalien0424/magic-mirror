@@ -43,6 +43,54 @@ function flush(): Promise<void> {
 }
 
 describe('wake worker supervisor', () => {
+  it('retires a timed-out acquire, ignores its late acknowledgment and recovers on fresh input', async () => {
+    vi.useFakeTimers()
+    const first = new FakeChild(), second = new FakeChild()
+    first.kill.mockImplementation(() => {})
+    const spawn = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second)
+    const supervisor = createWakeSupervisor({ spawn, onWake() {}, requestTimeoutMs: 5000 })
+    const start = supervisor.start({ package: wakePackage })
+    first.emitMessage({ type: 'ready', requestId: first.commands[0]!.requestId, packageId: wakePackage.packageId })
+    await start
+    const acquire = supervisor.acquire()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(await acquire).toEqual({ status: 'failed', reason: 'wake_worker_timeout' })
+    expect(first.kill).toHaveBeenCalledOnce()
+    first.emitMessage({ type: 'microphone_acquired', requestId: first.commands[1]!.requestId })
+    first.emitMessage({ type: 'input_activity', blocks: 1, peak: 0.1, rms: 0.1 })
+    expect(supervisor.snapshot().input.blocks).toBe(0)
+    expect(supervisor.microphoneUnowned()).toBe(false)
+    expect(spawn).toHaveBeenCalledOnce()
+    first.emitExit()
+    second.emitMessage({ type: 'ready', requestId: second.commands[0]!.requestId, packageId: wakePackage.packageId })
+    await vi.advanceTimersByTimeAsync(0)
+    second.emitMessage({ type: 'microphone_acquired', requestId: second.commands[1]!.requestId })
+    expect(supervisor.snapshot().status).toBe('acquiring')
+    second.emitMessage({ type: 'input_activity', blocks: 1, peak: 0.1, rms: 0.1 })
+    expect(supervisor.snapshot().input.recovery?.state).toBe('recovered')
+    expect(supervisor.snapshot().status).toBe('listening')
+  })
+
+  it('preserves ownership until exit after native release fails', async () => {
+    const first = new FakeChild(), second = new FakeChild()
+    first.kill.mockImplementation(() => {})
+    const spawn = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second)
+    const supervisor = createWakeSupervisor({ spawn, onWake() {} })
+    const start = supervisor.start({ package: wakePackage })
+    first.emitMessage({ type: 'ready', requestId: first.commands[0]!.requestId, packageId: wakePackage.packageId })
+    await start
+    const release = supervisor.release()
+    first.emitMessage({ type: 'failed', requestId: first.commands[1]!.requestId, reason: 'wake_microphone_release_failed' })
+    expect(await release).toMatchObject({ status: 'failed' })
+    expect(first.kill).toHaveBeenCalledOnce()
+    expect(supervisor.microphoneUnowned()).toBe(false)
+    expect(spawn).toHaveBeenCalledOnce()
+    first.emitExit()
+    second.emitMessage({ type: 'ready', requestId: second.commands[0]!.requestId, packageId: wakePackage.packageId })
+    expect(spawn).toHaveBeenCalledTimes(2)
+    await flush()
+    expect(second.commands).toHaveLength(1)
+  })
   it('re-arms the crash budget only after ten minutes of fresh microphone blocks', async () => {
     let now = 0
     const children = [new FakeChild(), new FakeChild(), new FakeChild()]

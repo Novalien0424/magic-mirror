@@ -36,6 +36,7 @@ export function startWakeWorker(port: WorkerPort, dependencies: WakeWorkerDepend
   let captureGeneration = 0
   let activePackage: Extract<WakeWorkerCommand, { type: 'initialize' }>['package'] | null = null
   let stopped = false
+  let releaseFailed = false
   let commandQueue = Promise.resolve()
 
   const post = (outcome: WakeWorkerOutcome): void => {
@@ -47,14 +48,23 @@ export function startWakeWorker(port: WorkerPort, dependencies: WakeWorkerDepend
   }
 
   const releaseCapture = (): void => {
+    if (releaseFailed) throw new Error('wake_microphone_release_failed')
     const current = capture
-    capture = null
     captureGeneration += 1
     try {
       current?.stop()
     } catch {
-      // Release remains idempotent and its bounded command outcome stays visible.
+      // Keep ownership uncertain until the supervisor observes process exit.
+      releaseFailed = true
+      throw new Error('wake_microphone_release_failed')
     }
+    capture = null
+  }
+
+  const releaseAfterCaptureFailure = (reason: string): void => {
+    try { releaseCapture() }
+    catch { reason = 'wake_microphone_release_failed' }
+    post({ type: 'failed', reason })
   }
 
   const acquire = async (requestId: string, inputLabel?: string): Promise<void> => {
@@ -107,15 +117,14 @@ export function startWakeWorker(port: WorkerPort, dependencies: WakeWorkerDepend
             packageId: activePackage.packageId,
             modelVersion: activePackage.modelVersion,
           })
-        } catch {
-          releaseCapture()
-          post({ type: 'failed', reason: 'wake_detector_failed' })
+        } catch (error) {
+          if (error instanceof Error && error.message === 'wake_microphone_release_failed') post({ type: 'failed', reason: error.message })
+          else releaseAfterCaptureFailure('wake_detector_failed')
         }
       },
       onError(reason) {
         if (generation !== captureGeneration) return
-        releaseCapture()
-        post({ type: 'failed', reason: reason ?? 'wake_microphone_failed' })
+        releaseAfterCaptureFailure(reason ?? 'wake_microphone_failed')
       },
     })
     if (generation !== captureGeneration) {
@@ -128,6 +137,7 @@ export function startWakeWorker(port: WorkerPort, dependencies: WakeWorkerDepend
 
   const handleCommand = async (command: WakeWorkerCommand): Promise<void> => {
     if (stopped) return
+    if (releaseFailed) throw new Error('wake_microphone_release_failed')
     if (command.type === 'initialize' || command.type === 'update_config') {
       if (capture !== null) throw new Error('wake_microphone_owned')
       const nextDetector = createDetector(command.package)
@@ -165,7 +175,7 @@ export function startWakeWorker(port: WorkerPort, dependencies: WakeWorkerDepend
       .then(() => handleCommand(parsed.value))
       .catch((error: unknown) => {
         post({ type: 'failed', requestId: parsed.value.requestId,
-          reason: error instanceof Error && error.message === 'wake_native_score_unavailable' ? 'wake_native_score_unavailable'
+          reason: error instanceof Error && ['wake_native_score_unavailable', 'wake_microphone_release_failed'].includes(error.message) ? error.message
             : parsed.value.type === 'acquire_microphone' ? wakeMicrophoneFailureReason(error) : 'wake_command_failed' })
       })
   })

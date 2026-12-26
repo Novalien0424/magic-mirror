@@ -49,7 +49,7 @@ final class CameraTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     var lastReason = ""
     var stopping = false
     var timer: DispatchSourceTimer?
-    var captureID: Int?
+    var captureRequest: (id: Int, preview: Bool)?
     var waitingForRecovery = false
     var reopenAfter = 0.0
     // Isolated native QA can withhold frames once to exercise the real reset.
@@ -103,8 +103,8 @@ final class CameraTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             while let line = readLine() {
                 guard line.utf8.count < 256, let bytes = line.data(using: .utf8),
                       let command = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { continue }
-                if command["type"] as? String == "capture", let id = command["id"] as? Int, command.count == 2 {
-                    self.queue.async { if !self.stopping { self.captureID = id } }
+                if let type = command["type"] as? String, type == "capture" || type == "preview", let id = command["id"] as? Int, command.count == 2 {
+                    self.queue.async { if !self.stopping { self.captureRequest = (id, type == "preview") } }
                 } else if command["type"] as? String == "reset_usb", command.count == 1 {
                     self.queue.async { self.resetUSB() }
                 }
@@ -149,7 +149,7 @@ final class CameraTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         captureGeneration += 1
         lastSourceTime = .invalid
         captureWidth = 0; captureHeight = 0; captureInputWidth = 0; captureInputHeight = 0
-        captureID = nil
+        captureRequest = nil
         autoreleasepool {
             session?.outputs.forEach { ($0 as? AVCaptureVideoDataOutput)?.setSampleBufferDelegate(nil, queue: nil) }
             session?.stopRunning()
@@ -431,8 +431,8 @@ final class CameraTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             emit(["type": "frame"])
         }
         if qaDeliveryOnly { status("camera_qa_delivery_ready", ready: true); return }
-        if !stopping, let id = captureID, let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) {
-            captureID = nil
+        if !stopping, let (id, preview) = captureRequest, let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) {
+            captureRequest = nil
             autoreleasepool {
                 // Keep these bounds aligned with shared/camera-tracking.ts.
                 // Preserve full HD (landscape or portrait), never upscale.
@@ -446,10 +446,11 @@ final class CameraTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                       width * height <= maximumPixels else {
                     status("camera_snapshot_dimensions_invalid"); emit(["type": "snapshot", "id": id]); return
                 }
-                // Preserve the delivered maximum-resolution pixels exactly: no resizing or upscaling.
-                let image = source
+                // Only the display stream may be reduced. Vision and JPEG share the same pixels.
+                let reduced = preview && max(width, height) > 960 && width.isMultiple(of: 2) && height.isMultiple(of: 2)
+                let image = reduced ? source.transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5)) : source
                 guard let jpeg = imageContext.jpegRepresentation(of: image, colorSpace: CGColorSpaceCreateDeviceRGB(),
-                    options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.95]) else {
+                    options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: preview ? 0.78 : 0.95]) else {
                     status("camera_snapshot_encode_failed"); emit(["type": "snapshot", "id": id]); return
                 }
                 guard jpeg.count <= maximumJPEGBytes else {
@@ -458,7 +459,8 @@ final class CameraTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 // Avoid escaping base64 slashes, so a bounded JPEG fits the framed pipe limit.
                 // Find faces in this exact still, never a previous gaze frame. No recognition or identifiers.
                 var snapshot: [String: Any] = ["type": "snapshot", "id": id,
-                    "jpeg": jpeg.base64EncodedString(), "width": width, "height": height]
+                    "jpeg": jpeg.base64EncodedString(), "width": Int(image.extent.width), "height": Int(image.extent.height)]
+                if reduced { snapshot["sourceScale"] = 2 }
                 let faces = VNDetectFaceRectanglesRequest()
                 if (try? VNImageRequestHandler(ciImage: image, options: [:]).perform([faces])) != nil {
                     snapshot["faceCount"] = min(100, faces.results?.count ?? 0)

@@ -718,7 +718,7 @@ describe('Phase 0 Task 8 Main boot and IPC RED contract', () => {
     expect(JSON.stringify(checked)).not.toContain('data:image')
     } finally { vi.useRealTimers() }
   })
-  it('keeps the developer preview in the active Magic Mirror session and shares the USB capture', async () => {
+  it('gates preview by command, revokes pending frames and serializes full-resolution capture', async () => {
     const fixtures = makeTrackedRendererWindows(), events: MetadataEvent[] = []
     const snapshot = { ...createStartingSnapshot(), lifecycle: 'active', realtimeSessionId: 'developer-session', sessionGeneration: 3 }
     const identity = { realtimeSessionId: snapshot.realtimeSessionId, sessionGeneration: snapshot.sessionGeneration }
@@ -748,21 +748,40 @@ describe('Phase 0 Task 8 Main boot and IPC RED contract', () => {
     sessionMode = 'magic'
     expect(captureCamera).not.toHaveBeenCalled()
 
+    const command = registered.handlers.get(MIRROR_IPC_CHANNELS.setDeveloperMode)!
+    expect(await preview(mirror, identity)).toBeNull()
+    expect(await command(console, identity, '進入工程模式')).toBe(false)
+    expect(await command(mirror, identity, '不要進入工程模式')).toBe(false)
+    expect(await command(mirror, identity, '「進入工程模式」')).toBe(false)
+    expect(await command(mirror, { ...identity, sessionGeneration: 2 }, '進入工程模式')).toBe(false)
+    expect(captureCamera).not.toHaveBeenCalled()
+    expect(await command(mirror, identity, '進入工程模式。')).toBe(true)
     const pending = preview(mirror, identity)
     const check = registered.handlers.get('console:check-camera')!(console)
     await Promise.resolve()
-    expect(captureCamera).toHaveBeenCalledOnce()
+    expect(captureCamera).toHaveBeenCalledExactlyOnceWith(true)
+    const small = { ...frame, width: 960, height: 540, sourceScale: 2 }
+    finish(small)
+    expect(await pending).toEqual(small)
+    await Promise.resolve()
+    expect(captureCamera).toHaveBeenLastCalledWith(false)
+    expect(await preview(mirror, identity)).toBeNull()
     finish(frame)
-    expect(await pending).toEqual(frame)
     expect(await check).toEqual({ ok: true, value: { status: 'ready', width: frame.width, height: frame.height } })
     expect(await registered.handlers.get('mirror:capture-camera')!(mirror, identity)).toBeNull()
-
+    const revoked = preview(mirror, identity)
+    expect(await command(mirror, identity, '退出工程模式')).toBe(true)
+    expect(await preview(mirror, identity)).toBeNull()
+    expect(await command(mirror, identity, '進入工程模式')).toBe(true)
+    finish(small)
+    expect(await revoked).toBeNull()
     const stale = preview(mirror, identity)
     await Promise.resolve()
-    expect(captureCamera).toHaveBeenCalledTimes(2)
+    expect(captureCamera).toHaveBeenCalledTimes(4)
     snapshot.sessionGeneration++
-    finish(frame)
+    finish(small)
     expect(await stale).toBeNull()
+    expect(JSON.stringify(events)).not.toContain('工程模式')
     expect(JSON.stringify(events)).not.toContain('data:image')
   })
   it('restricts folder configuration to Console and rejects renderer-supplied paths', async () => {
@@ -1290,6 +1309,7 @@ describe('Phase 0 Task 8 Main boot and IPC RED contract', () => {
       mediaSkill: 'mirror:media-skill',
       findMedia: 'mirror:find-media',
       searchYoutube: 'mirror:search-youtube',
+      setDeveloperMode: 'mirror:set-developer-mode',
       readDeveloperFrame: 'mirror:read-developer-frame',
       realtimeRuntimeCommand: 'mirror:realtime-runtime-command',
       getSnapshot: 'mirror:get-snapshot',

@@ -7,7 +7,7 @@ export const CAMERA_SNAPSHOT_MAX_FACES = 16
 
 /** One requested frame, RAM-only. Never include this object in diagnostics. */
 export interface CameraSnapshot { readonly dataUrl: string; readonly width: number; readonly height: number; readonly faceCount?: number
-  readonly faces?: readonly CameraFace[] }
+  readonly sourceScale?: 2; readonly faces?: readonly CameraFace[] }
 // Keep the native JPEG encoder's bounds in deploy/macos/camera-tracker.swift aligned.
 export const CAMERA_SNAPSHOT_MAX_DIMENSION = 1920
 export const CAMERA_SNAPSHOT_MAX_PIXELS = 1920 * 1080
@@ -37,7 +37,8 @@ function isCameraFaces(value: unknown): value is readonly CameraFace[] {
 export function isCameraSnapshot(value: unknown): value is CameraSnapshot {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const v = value as CameraSnapshot
-  if (Object.keys(v).filter(key => key !== 'faceCount' && key !== 'faces').sort().join(',') !== 'dataUrl,height,width'
+  if (Object.keys(v).filter(key => key !== 'faceCount' && key !== 'faces' && key !== 'sourceScale').sort().join(',') !== 'dataUrl,height,width'
+    || ('sourceScale' in v && (v.sourceScale !== 2 || !isCameraSnapshotDimensions(v.width * 2, v.height * 2)))
     || ('faces' in v && !isCameraFaces(v.faces))
     || ('faceCount' in v && (!Number.isSafeInteger(v.faceCount) || v.faceCount! < 0 || v.faceCount! > 100))
     || !isCameraSnapshotDimensions(v.width, v.height)

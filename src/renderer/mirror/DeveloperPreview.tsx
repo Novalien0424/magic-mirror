@@ -25,7 +25,8 @@ export function drawFraming(context: CanvasRenderingContext2D, snapshot: CameraS
     context.strokeRect(face.x * width, face.y * height, face.width * width, face.height * height)
   }
   context.restore()
-  return `綠框主角 ${Math.round(selected.width * width)} × ${Math.round(selected.height * height)} px · ${crop ? '白框為取景範圍' : '全幅取景'}`
+  const scale = snapshot.sourceScale ?? 1
+  return `綠框主角 ${Math.round(selected.width * width * scale)} × ${Math.round(selected.height * height * scale)} px · ${crop ? '白框為取景範圍' : '全幅取景'}`
 }
 
 /** Display only. The native tracker owns the USB device and runs near 5 fps. */

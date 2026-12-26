@@ -26,6 +26,36 @@ describe('relationship memory storage', () => {
   const commit = (operationId: string, records: LearningRecord[], epoch = store.policy('raven', 'Alice').epoch) =>
     store.commitLearning('raven', 'Alice', { operationId, epoch, records })
 
+  it('reactivates a superseded topic when explicitly saved and makes the replacement retrievable', () => {
+    expect(commit('superseded', [record('Tea', { state: 'superseded', kind: 'fact' })])).toBe('committed')
+    const replacement = store.save('raven', 'Alice', 'Tea', 'Synthetic jasmine preference')
+    expect(replacement).toMatchObject({ state: 'active', revision: 2 })
+    expect(store.hybridRecall('raven', 'Alice', 'jasmine').entries).toEqual([])
+    store.setCleanupRequired('raven', 'Alice', false)
+    expect(store.hybridRecall('raven', 'Alice', 'jasmine').entries).toEqual([replacement])
+  })
+
+  it('checks a shared dependency graph once per entry during topic lookup', () => {
+    const topics = Array.from({ length: 24 }, (_, index) => `Fixture ${index}`)
+    expect(commit('shared-dependencies', topics.map((topic, index) => record(topic, {
+      sources: index < 2 ? [] : topics.slice(index - 2, index),
+    })))).toBe('committed')
+    const original = DatabaseSync.prototype.prepare
+    const reads = vi.fn()
+    const spy = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql) {
+      const statement = original.call(this, sql)
+      if (sql.includes('SELECT d.source_id, d.source_revision')) {
+        const all = statement.all
+        statement.all = (...args: unknown[]) => { reads(...args); return Reflect.apply(all, statement, args) }
+      }
+      return statement
+    })
+    try {
+      expect(store.lookupTopics('raven', 'Alice', topics.slice(-3))).toHaveLength(3)
+      expect(reads).toHaveBeenCalledTimes(topics.length)
+    } finally { spy.mockRestore() }
+  })
+
   it('creates persistent random owner UUIDs per avatar and exposes only policy metadata', () => {
     expect(store.policy('raven', 'ＡＬＩＣＥ')).toEqual({ mode: 'automatic', epoch: 0, cleanupRequired: false })
     store.policy('owl', 'alice')

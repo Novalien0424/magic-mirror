@@ -108,12 +108,12 @@ export function registerMemoryIpc(options: Options): { observe(): void; close():
       || !validMemoryText(v.avatarId, 128) || !validMemoryText(v.name, 80)) return failure('memory_import_rejected')
     try {
       if (!await options.knownAvatar(v.avatarId)) return failure('memory_avatar_unavailable')
-      if (v.action === 'status') return options.importer.status()
-      if (v.action === 'cancel') return options.importer.cancel()
+      if (v.action === 'status') return options.importer.statusFor(v.avatarId, v.name)
+      if (v.action === 'cancel') return options.importer.cancelFor(v.avatarId, v.name)
       if (!options.canEdit()) return failure('memory_end_conversation_first')
       if (v.action === 'pick') {
         const markdown = await options.pickMarkdown?.()
-        if (markdown == null) return options.importer.status()
+        if (markdown == null) return options.importer.statusFor(v.avatarId, v.name)
         if (!options.canEdit()) return failure('memory_end_conversation_first')
         return options.importer.stage(v.avatarId, v.name, markdown)
       }

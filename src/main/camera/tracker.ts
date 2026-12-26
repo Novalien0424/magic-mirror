@@ -4,7 +4,7 @@ import { CAMERA_SNAPSHOT_MAX_MESSAGE_BYTES, isCameraSnapshot, isCameraSnapshotDi
 
 export interface CameraTrackingService {
   stop(): Promise<void>
-  capture(): Promise<CameraSnapshot | null>
+  capture(preview?: boolean): Promise<CameraSnapshot | null>
   republishTarget(): void
 }
 
@@ -280,6 +280,7 @@ export function startCameraTracking(input: {
         if (value && typeof value === 'object' && (value as { type?: unknown }).type === 'snapshot') {
           const frame = value as Record<string, unknown>
           const snapshot = { dataUrl: `data:image/jpeg;base64,${typeof frame.jpeg === 'string' ? frame.jpeg : ''}`, width: frame.width, height: frame.height,
+            ...('sourceScale' in frame ? { sourceScale: frame.sourceScale } : {}),
             ...('faceCount' in frame ? { faceCount: frame.faceCount } : {}), ...('faces' in frame ? { faces: frame.faces } : {}) }
           if (capturePending && capturePending.id === frame.id) {
             const valid = isCameraSnapshot(snapshot)
@@ -399,7 +400,7 @@ export function startCameraTracking(input: {
   }, 500)
   watchdog.unref()
   launch()
-  const captureOnce = (deadline: number): Promise<CameraSnapshot | null> => {
+  const captureOnce = (deadline: number, preview: boolean): Promise<CameraSnapshot | null> => {
     const current = child
     if (stopped || !current || capturePending || now() >= deadline) return Promise.resolve(null)
     if (terminating === current) {
@@ -415,7 +416,7 @@ export function startCameraTracking(input: {
         capturePending.finish(null)
       }, Math.min(3000, deadline - now()))
       capturePending = { id, finish(value) { clearTimeout(timer); capturePending = null; resolve(value) } }
-      try { current.stdin.write(JSON.stringify({ type: 'capture', id }) + '\n', error => { if (error && capturePending?.id === id) capturePending.finish(null) }) }
+      try { current.stdin.write(JSON.stringify({ type: preview ? 'preview' : 'capture', id }) + '\n', error => { if (error && capturePending?.id === id) capturePending.finish(null) }) }
       catch { capturePending?.finish(null) }
     })
   }
@@ -436,7 +437,7 @@ export function startCameraTracking(input: {
       // A recreated renderer has lost its previous gaze state.
       if (!stopped && lastTarget !== undefined) input.onTarget(lastTarget)
     },
-    async capture() {
+    async capture(preview = false) {
       const unavailable = () => resetExhausted || resetHeld !== null || unavailableReason !== null
       if (stopped || captureBusy || unavailable()) return null
       captureBusy = true
@@ -444,13 +445,13 @@ export function startCameraTracking(input: {
       try {
         // A request arriving between old-worker exit and replacement must join
         // the same bounded recovery as one already pending before the exit.
-        if (!child) return await waitForRecovery(deadline) && !stopped ? await captureOnce(deadline) : null
-        const frame = await captureOnce(deadline)
+        if (!child) return await waitForRecovery(deadline) && !stopped ? await captureOnce(deadline, preview) : null
+        const frame = await captureOnce(deadline, preview)
         if (frame || stopped || unavailable() || !(resetNeeded || resetPending || stale && hasFrame)) return frame
         // Keep the visitor's request through one existing recovery, without
         // granting extra USB attempts or returning a cached pre-reset frame.
         const recovered = await waitForRecovery(deadline)
-        return recovered && !stopped ? await captureOnce(deadline) : null
+        return recovered && !stopped ? await captureOnce(deadline, preview) : null
       } finally { captureBusy = false }
     },
     async stop() {

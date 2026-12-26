@@ -434,6 +434,7 @@ describe('Phase 0 Task 9 Gate 9A.1 Console IPC RED contract', () => {
       mediaSkill: 'mirror:media-skill',
       findMedia: 'mirror:find-media',
       searchYoutube: 'mirror:search-youtube',
+      setDeveloperMode: 'mirror:set-developer-mode',
       readDeveloperFrame: 'mirror:read-developer-frame',
       getSnapshot: 'mirror:get-snapshot',
       snapshot: 'mirror:snapshot',

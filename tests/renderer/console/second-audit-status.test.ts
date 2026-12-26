@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConsoleBridge, AvatarRuntimeSnapshot } from '../../../src/shared/bridge'
 import type { WakeInputSnapshot } from '../../../src/shared/wake-input'
+import { callStudio } from '../../../src/renderer/console/StudioStatusPanel'
 import { getAvatarRuntimeWithTimeout } from '../../../src/renderer/console/runtime-poll'
 import { RuntimeStatusStrip } from '../../../src/renderer/console/RuntimeStatusStrip'
 import { createConsoleRuntimeStore } from '../../../src/renderer/console/runtime-store'
@@ -16,6 +17,20 @@ const success = { ok: true as const, value: { status: 'ready', reason: 'avatar_r
   waveform: 0, mouthOpen: 0, audioUnderruns: 0, voiceGain: 1, musicGain: 1 } satisfies AvatarRuntimeSnapshot }
 
 describe('bounded Console status polling', () => {
+  it('bounds only Studio status reads and accepts the next poll after a stalled reply', async () => {
+    vi.useFakeTimers()
+    const value = { status: { mirrorMode: 'magic' } }
+    const bridge = { studio: vi.fn().mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce({ ok: true, value })
+      .mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve({ ok: true, value }), 3000))) }
+    const pending = callStudio(bridge, { action: 'status' })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(await pending).toMatchObject({ error: 'studio_console_unavailable' })
+    expect(await callStudio(bridge, { action: 'status' })).toEqual(value)
+    const test = callStudio(bridge, { action: 'test' })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(await test).toEqual(value)
+  })
   it('distinguishes a paused Desktop from a failed input release', () => {
     const strip = (status: 'idle' | 'failed') => renderToStaticMarkup(createElement(RuntimeStatusStrip, {
       store: createConsoleRuntimeStore(), operatorLoop: { mode: 'desktop', status, generation: 1,

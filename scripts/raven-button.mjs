@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -40,20 +40,62 @@ export function parseLaunchdState(result) {
 }
 
 /** Startup markers scoped to Main's start time; logged failures invalidate them. */
-export function mirrorRendererReady(text, startedAt) {
-  if (!Number.isFinite(startedAt)) return false
-  let main = false, loaded = false, ready = false
-  for (const line of text.slice(0, text.lastIndexOf('\n') + 1).split('\n')) {
-    const at = Date.parse(line.match(/\bat=(\S+)/)?.[1] ?? '')
-    if (!Number.isFinite(at) || at < startedAt) continue
-    if (line.startsWith('MAIN_READY ')) { main = true; loaded = ready = false }
-    if (line.startsWith('APP_EXIT ')) { main = loaded = ready = false }
-    if (!main || !/\bwindow=mirror\b/.test(line)) continue
-    if (/^(RENDERER_GONE|WINDOW_RECREATED|WINDOW_LOAD_FAILED|PRELOAD_ERROR) /.test(line)) loaded = ready = false
-    if (line.startsWith('WINDOW_LOADED ')) loaded = true
-    if (line.startsWith('RENDERER_READY ')) ready = true
+function startupMarkers(startedAt) {
+  let main = false, loaded = false, ready = false, partial = ''
+  return chunk => {
+    const lines = (partial + chunk).split('\n')
+    partial = lines.pop()
+    if (partial.length > 1024 * 1024) throw Error('readiness_marker_oversized')
+    for (const line of lines) {
+      const at = Date.parse(line.match(/\bat=(\S+)/)?.[1] ?? '')
+      if (!Number.isFinite(at) || at < startedAt) continue
+      if (line.startsWith('MAIN_READY ')) { main = true; loaded = ready = false }
+      if (line.startsWith('APP_EXIT ')) { main = loaded = ready = false }
+      if (!main || !/\bwindow=mirror\b/.test(line)) continue
+      if (/^(RENDERER_GONE|WINDOW_RECREATED|WINDOW_LOAD_FAILED|PRELOAD_ERROR) /.test(line)) loaded = ready = false
+      if (line.startsWith('WINDOW_LOADED ')) loaded = true
+      if (line.startsWith('RENDERER_READY ')) ready = true
+    }
+    return main && loaded && ready
   }
-  return main && loaded && ready
+}
+
+export function mirrorRendererReady(text, startedAt) {
+  return Number.isFinite(startedAt) && startupMarkers(startedAt)(text)
+}
+
+/** Advance through complete markers once per Main process, including split writes.
+ * Reopen on each poll so log replacement and truncation invalidate cached state. */
+export function createReadinessReader(path, read = readSync) {
+  const buffer = Buffer.alloc(64 * 1024)
+  let source, offset = 0, consume, ready = false
+  return (startedAt, pid) => {
+    if (!Number.isFinite(startedAt)) return false
+    let fd
+    try {
+      fd = openSync(path, 'r')
+      const { dev, ino, size } = fstatSync(fd)
+      const key = `${dev}:${ino}:${pid}:${startedAt}`
+      if (key !== source || size < offset) {
+        source = key
+        offset = 0
+        ready = false
+        consume = startupMarkers(startedAt)
+      }
+      while (offset < size) {
+        const count = read(fd, buffer, 0, Math.min(size - offset, buffer.length), offset)
+        if (!count) { source = undefined; return false }
+        // Marker tokens and timestamps are ASCII, byte offsets must stay exact.
+        ready = consume(buffer.toString('latin1', 0, count))
+        offset += count
+      }
+      return ready
+    } catch (error) {
+      source = undefined
+      if (error.code === 'ENOENT') return false
+      throw error
+    } finally { if (fd !== undefined) closeSync(fd) }
+  }
 }
 
 export async function waitForMirrorReady(io) {
@@ -67,7 +109,7 @@ export async function waitForMirrorReady(io) {
       const state = await io.state(budget())
       if (!state.pid) return false
       const main = (await io.processes(budget())).find(row => row.pid === state.pid)
-      if (main && mirrorRendererReady(await io.readLog(), Date.parse(main.started))
+      if (main && await io.isReady(Date.parse(main.started), state.pid)
         && (await io.state(budget())).pid === state.pid && now() < deadline) return true
       if (now() >= deadline) return false
       await io.wait(Math.max(1, Math.min(250, deadline - now())))
@@ -89,6 +131,7 @@ export async function operateButton(action, io) {
   let state = await stateOfJob()
   if (action === 'start') {
     if (state.pid) return 'already_on'
+    if (!state.loaded) io.rotateLog?.()
     if (!await launch(state.loaded ? 'kickstart' : 'bootstrap')) {
       // KeepAlive or another operator may have started it between print and ctl.
       return (await stateOfJob()).pid ? 'started' : 'start_failed'
@@ -195,6 +238,7 @@ export function buttonChime(outcome, modeReason) {
 
 /** Fixed launchd/process IO, shared with the bounded native STOP check. */
 export function createButtonIo() {
+  const log = join(homedir(), 'Library/Logs/MagicMirror/app.out.log')
   const domain = `gui/${process.getuid()}`, job = domain + '/com.magicmirror.launchagent'
   const ctl = (args, timeout) => spawnSync('/bin/launchctl', args, { encoding: 'utf8', timeout, killSignal: 'SIGKILL' })
   return {
@@ -209,7 +253,15 @@ export function createButtonIo() {
       return parseProcessSnapshot(result.stdout)
     },
     wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
-    readLog: async () => readFileSync(join(homedir(), 'Library/Logs/MagicMirror/app.out.log'), 'utf8'),
+    isReady: createReadinessReader(log),
+    rotateLog() {
+      // Only before a fresh bootstrap. Keep previous diagnostic evidence intact.
+      try {
+        if (statSync(log).size > 8 * 1024 * 1024) renameSync(log, `${log}.${Date.now()}.${process.pid}`)
+      } catch (error) {
+        if (error.code !== 'ENOENT') console.warn('readiness_log_rotation_failed')
+      }
+    },
   }
 }
 

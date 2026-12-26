@@ -175,7 +175,11 @@ export class RelationshipMemory {
       turn.text = text.slice(0, 4000)
       // Actual application controls are excluded here. The background extractor
       // interprets other control intent in context, without discarding word matches.
-      turn.control ||= isSpellAttempt(text) || [...phrases, ...REALTIME_PROMPTS.mediaStopPhrases].some(p => spokenCommandKey(p) === spokenCommandKey(text))
+      turn.control ||= isSpellAttempt(text)
+      if (!turn.control) {
+        const key = spokenCommandKey(text)
+        turn.control = [...phrases, ...REALTIME_PROMPTS.mediaStopPhrases].some(p => spokenCommandKey(p) === key)
+      }
       if (turn.control) this.options.report(turn.name ? 'memory_control_excluded' : 'memory_guest_excluded')
       if (text.length > 4000) { turn.control = true; this.options.report('memory_evidence_oversized') }
       await this.finish(itemId, turn)

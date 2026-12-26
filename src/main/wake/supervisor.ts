@@ -99,6 +99,7 @@ export function createWakeSupervisor(options: WakeSupervisorOptions): WakeSuperv
     ?? ((handle: unknown): void => clearTimeout(handle as ReturnType<typeof setTimeout>))
 
   let child: WakeWorkerChild | null = null
+  let retiring: WakeWorkerChild | null = null
   let initialization: { readonly package: WakeWorkerPackage } | null = null
   let status: WakeSupervisorStatus = 'stopped'
   let reason: string | null = null
@@ -184,7 +185,7 @@ export function createWakeSupervisor(options: WakeSupervisorOptions): WakeSuperv
       if (status !== 'listening' && status !== 'acquiring') return
       publishStatus('failed', 'wake_audio_stalled')
       // Process exit confirms the old native stream is gone before reacquisition.
-      try { owner?.kill() } catch { /* Failure remains visible; never open a second owner. */ }
+      if (owner) retireWorker(owner)
     }, 3000)
     // Health monitoring must not keep a stopped application or isolated test alive.
     ;(audioWatchdog as { unref?: () => void } | null)?.unref?.()
@@ -208,12 +209,21 @@ export function createWakeSupervisor(options: WakeSupervisorOptions): WakeSuperv
     }
   }
 
+  function retireWorker(owner: WakeWorkerChild): void {
+    if (child !== owner || retiring === owner) return
+    retiring = owner
+    cancelAudioWatchdog()
+    failAllPending('wake_worker_retiring')
+    try { owner.kill() } catch { /* Ownership stays with the worker until its exit. */ }
+  }
+
   function request(
     command: Omit<WakeWorkerCommand, 'requestId'>,
     expectedType: WakeWorkerOutcome['type'],
   ): Promise<WakeSupervisorResult> {
     const currentChild = child
     if (currentChild === null) return Promise.resolve(action('failed', 'wake_worker_unavailable'))
+    if (currentChild === retiring) return Promise.resolve(action('failed', 'wake_worker_retiring'))
     requestSequence += 1
     const requestId = `wake-${requestSequence}`
     return new Promise((resolve) => {
@@ -223,6 +233,7 @@ export function createWakeSupervisor(options: WakeSupervisorOptions): WakeSuperv
           pending.delete(requestId)
           publishStatus('failed', 'wake_worker_timeout')
           resolve(action('failed', 'wake_worker_timeout'))
+          if (command.type === 'acquire_microphone' || command.type === 'release_microphone') retireWorker(currentChild)
         }, requestTimeoutMs)
       } catch {
         publishStatus('failed', 'wake_worker_timer_failed')
@@ -300,6 +311,10 @@ export function createWakeSupervisor(options: WakeSupervisorOptions): WakeSuperv
       publishStatus('failed', outcome.reason)
       if (outcome.requestId !== undefined) settlePending(outcome.requestId, action('failed', outcome.reason))
       else failAllPending(outcome.reason)
+      if (outcome.reason === 'wake_microphone_release_failed' && child) {
+        retireWorker(child)
+        return
+      }
       if (outcome.reason.startsWith('wake_microphone_') && shouldListen) {
         try {
           child?.kill()
@@ -352,11 +367,12 @@ export function createWakeSupervisor(options: WakeSupervisorOptions): WakeSuperv
       return Promise.resolve(action('failed', 'wake_worker_spawn_failed'))
     }
     child = nextChild
-    nextChild.on('message', (value) => { if (child === nextChild) handleOutcome(value) })
+    nextChild.on('message', (value) => { if (child === nextChild && retiring !== nextChild) handleOutcome(value) })
     nextChild.on('exit', () => {
       if (child !== nextChild) return
       cancelAudioWatchdog()
       child = null
+      retiring = null
       failAllPending('wake_worker_exited')
       if (shuttingDown) {
         publishStatus('stopped')
@@ -398,7 +414,8 @@ export function createWakeSupervisor(options: WakeSupervisorOptions): WakeSuperv
     }
     const inputLabel = getAudioPreferences().preferences.inputLabel
     const result = await request({ type: 'acquire_microphone', ...(inputLabel ? { inputLabel } : {}) }, 'microphone_acquired')
-    if (result.status === 'failed' && status !== 'starting' && !deviceUnavailable) shouldListen = false
+    if (result.status === 'failed' && !['wake_worker_timeout', 'wake_worker_retiring', 'wake_microphone_release_failed'].includes(result.reason)
+      && status !== 'starting' && !deviceUnavailable) shouldListen = false
     return result
   }
 

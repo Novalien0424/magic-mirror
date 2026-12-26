@@ -83,6 +83,7 @@ type MirrorRealtimeRuntimeBridge = Pick<
   | 'studio'
   | 'imageSkill'
   | 'captureCamera'
+  | 'setDeveloperMode'
   | 'memory'
   | 'memoryInput'
   | 'resetMemorySession'
@@ -406,6 +407,7 @@ function createMirrorRealtimeRuntimeOwner(
   waitForWakePresentation?: (signal: AbortSignal) => Promise<void>,
 ): Readonly<{ owner: RealtimeRuntimeOwner; cancelAnnouncement: () => void; disposeSceneStatus: () => void }> {
   let owner: RealtimeRuntimeOwner
+  let developerRevision = 0
   const announcement = createSpellAnnouncement({ speak: (text, signal, finished) => owner.speakVerbatim(text, signal, finished).status === 'dispatched' })
   const ignoreDuplicateRuntimeOutcome: RealtimeRuntimeEventSink = () => {
     // subscribeMirrorRealtimeRuntime reports each returned outcome exactly once.
@@ -493,12 +495,20 @@ function createMirrorRealtimeRuntimeOwner(
     onFindMedia: bridge.findMedia,
     onSearchYoutube: bridge.searchYoutube,
     onCameraCapture: identity => bridge.captureCamera(identity),
-    onDeveloperMode: (enabled, identity) => {
-      const current = owner.getSnapshot()
-      if (current.state === 'active' && current.currentIdentity?.realtimeSessionId === identity.realtimeSessionId
-        && current.currentIdentity.sessionGeneration === identity.sessionGeneration) {
-        avatarAudio.onDeveloperMode(enabled ? identity : null)
+    onDeveloperMode: (enabled, identity, transcript) => {
+      const active = () => {
+        const current = owner.getSnapshot()
+        return current.state === 'active' && current.currentIdentity?.realtimeSessionId === identity.realtimeSessionId
+          && current.currentIdentity.sessionGeneration === identity.sessionGeneration
       }
+      if (!active()) return
+      const revision = ++developerRevision
+      if (!enabled) avatarAudio.onDeveloperMode(null)
+      void bridge.setDeveloperMode(identity, transcript).catch(() => false).then(accepted => {
+        if (revision !== developerRevision || !active()) return
+        if (enabled && accepted) avatarAudio.onDeveloperMode(identity)
+        if (!accepted) reportMirrorRealtimeMetadata(bridge, 'avatar', { status: 'degraded', reason: 'developer_command_rejected' })
+      })
     },
     onStudioRequest: bridge.studio,
     onImageRequest: bridge.imageSkill,

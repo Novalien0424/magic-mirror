@@ -29,6 +29,18 @@ export interface LiveOptions {
   createPeer?: () => RTCPeerConnection
 }
 
+const microphoneClones = new WeakMap<MediaStreamTrack, Set<MediaStreamTrack>>()
+
+/** A browser capture source stays open until its original and all clones stop. */
+export function releaseLiveMicrophoneClones(source: MediaStreamTrack): void {
+  const clones = microphoneClones.get(source)
+  if (clones) {
+    for (const clone of clones) { clone.enabled = false; clone.stop() }
+    clones.clear()
+  }
+  microphoneClones.delete(source)
+}
+
 /** Owns only an audio sender cloned from the existing mic, never another device acquisition. */
 export function createLiveSession(options: LiveOptions) {
   let peer: RTCPeerConnection | undefined, events: RTCDataChannel | undefined, sender: RTCRtpSender | undefined
@@ -38,6 +50,21 @@ export function createLiveSession(options: LiveOptions) {
   let replyTimer: ReturnType<typeof setTimeout> | undefined
   let speechEnded = 0, acknowledged = false
   let gateTimer: ReturnType<typeof setInterval> | undefined
+  const ownedClones = new Map<MediaStreamTrack, Set<MediaStreamTrack>>()
+  function cloneInput(source: MediaStreamTrack): MediaStreamTrack {
+    const clone = source.clone()
+    clone.enabled = false
+    const clones = microphoneClones.get(source) ?? new Set<MediaStreamTrack>()
+    microphoneClones.set(source, clones)
+    clones.add(clone)
+    ownedClones.set(clone, clones)
+    return clone
+  }
+  function stopClone(clone: MediaStreamTrack): void {
+    const clones = ownedClones.get(clone)
+    if (clones?.delete(clone)) clone.stop()
+    ownedClones.delete(clone)
+  }
   let rejectStart: (() => void) | undefined, resolveEnd: (() => void) | undefined
   let closing: Promise<void> | undefined
   const prompts = livePrompts(options.avatar, options.tools, options.studio)
@@ -58,7 +85,7 @@ export function createLiveSession(options: LiveOptions) {
     void close()
   }
   function sync() {
-    if (track) track.enabled = !closed && ready && options.listen()
+    if (track && ownedClones.get(track)?.has(track)) track.enabled = !closed && ready && options.listen()
   }
   function context(content: string, type: 'session.thinking.append' | 'session.instructions.append' | 'session.commentary.append' = 'session.thinking.append') {
     if (!ready || closed) return
@@ -127,8 +154,7 @@ export function createLiveSession(options: LiveOptions) {
     const connection = peer = options.createPeer?.() ?? new RTCPeerConnection()
     const original = options.stream.getAudioTracks()[0]
     if (!original) throw Error('live_microphone_missing')
-    track = original.clone()
-    track.enabled = false
+    track = cloneInput(original)
     sender = connection.addTrack(track, new MediaStream([track]))
     const channel = events = connection.createDataChannel('oai-events')
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -206,11 +232,11 @@ export function createLiveSession(options: LiveOptions) {
   }
   async function replaceTrack(value: MediaStreamTrack) {
     if (!sender || closed) return
-    const next = value.clone()
-    next.enabled = false
-    try { await sender.replaceTrack(next) } catch (error) { next.stop(); throw error }
-    if (closed) { next.stop(); return }
-    track?.stop(); track = next; sync()
+    const next = cloneInput(value)
+    try { await sender.replaceTrack(next) } catch (error) { stopClone(next); throw error }
+    if (closed) { stopClone(next); return }
+    if (track) stopClone(track)
+    track = next; sync()
   }
   function close() {
     if (closing) return closing
@@ -221,8 +247,9 @@ export function createLiveSession(options: LiveOptions) {
     gatheringDone?.()
     rejectStart?.()
     delegation.close()
-    // Silence input immediately, but keep the timeline alive until session.closed.
+    // Release capture immediately, while keeping the timeline alive until session.closed.
     if (track) track.enabled = false
+    for (const clone of ownedClones.keys()) stopClone(clone)
     detach?.()
     closing = (async () => {
       if (ready && events?.readyState === 'open') {
@@ -239,7 +266,7 @@ export function createLiveSession(options: LiveOptions) {
           try { events!.send(JSON.stringify({ type: 'session.close' })) } catch { options.report('live_close_unconfirmed'); resolveEnd() }
         })
       }
-      track?.stop(); events?.close(); peer?.close()
+      events?.close(); peer?.close()
     })()
     return closing
   }

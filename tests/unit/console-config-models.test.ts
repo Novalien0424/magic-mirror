@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { join } from 'node:path'
+import { STUDIO_DEFAULT_WAKE_PHRASE } from '../../src/shared/portrait-studio-config'
 import { avatarCatalogFor } from '../../src/shared/avatar-profiles'
 
 import { createConsoleConfigController } from '../../src/main/console-config'
@@ -863,11 +864,12 @@ describe('Phase 0 Task 9B Gate 9B.1 Config + Models controller RED contract', ()
   })
 
   it('revalidates the wake package immediately before Publish', async () => {
-    let validationCalls = 0
+    const phrases: string[] = []
+    let publishing = false
     const harness = makeController({
-      validateWakeConfig: () => {
-        validationCalls += 1
-        return validationCalls === 1
+      validateWakeConfig: wake => {
+        phrases.push(wake.phrase)
+        return !publishing || wake.phrase !== STUDIO_DEFAULT_WAKE_PHRASE
       },
     })
     await harness.controller.saveDraft({
@@ -876,6 +878,7 @@ describe('Phase 0 Task 9B Gate 9B.1 Config + Models controller RED contract', ()
     })
 
     const tested = await harness.controller.testDraft()
+    publishing = true
     const blocked = await harness.controller.publish(
       diffConfirmation(await readDiff(harness.controller, 'publish')),
     )
@@ -886,7 +889,7 @@ describe('Phase 0 Task 9B Gate 9B.1 Config + Models controller RED contract', ()
       error: 'console_config_test_failed',
       reason: 'cause=draft_test_failed',
     })
-    expect(validationCalls).toBe(2)
+    expect(phrases.filter(phrase => phrase === STUDIO_DEFAULT_WAKE_PHRASE)).toHaveLength(2)
     expect(harness.metrics.publishCalls).toBe(0)
     expect(await activeRevision(harness)).toBe(7)
   })
@@ -1493,6 +1496,7 @@ describe('Phase 0 Task 9B Console-only IPC/auth RED contract', () => {
       findMedia: 'mirror:find-media',
       mediaSkill: 'mirror:media-skill',
       searchYoutube: 'mirror:search-youtube',
+      setDeveloperMode: 'mirror:set-developer-mode',
       readDeveloperFrame: 'mirror:read-developer-frame',
       reportRealtimeRuntimeOutcome: 'mirror:report-realtime-runtime-outcome',
       reportRealtimeFailure: 'mirror:report-realtime-failure',

@@ -22,6 +22,7 @@
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "test": "node scripts/electron-owner.mjs tests node node_modules/vitest/vitest.mjs run",
+    "test:review": "node scripts/run-review-regressions.mjs",
     "test:phase1:live": "node scripts/run-phase1-live-smoke.mjs",
     "test:phase4:qa": "node scripts/run-phase4-qa.mjs",
     "test:phase4:qa:console": "node scripts/run-phase4-qa.mjs --console",

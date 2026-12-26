@@ -142,7 +142,7 @@ export async function runProfileConsoleQa(input: Phase4QaInput): Promise<Phase4Q
     await edit("set(control('Avatar name'),'')"); await edit("click('Save all changes')")
     await wait("return status()?.includes('Correct the highlighted field') && document.querySelector('.field-error')?.textContent.includes('Enter an avatar name') && !button('Save all changes').disabled")
     if(!await evaluate<boolean>("return button('Publish all changes').disabled"))throw Error('profile_invalid_publish_enabled')
-    await shot('profile-invalid-save.png', '.console__publish-bar')
+    await shot('profile-invalid-save.png', '.field-error')
     await edit("set(control('Avatar name'),'Orion · Museum Guide')"); await save(); pass(step)
     step='profile_save_canonicalized_draft'
     await edit("set(control('Avatar name'),'  Orion · Museum Guide  ')")
@@ -239,10 +239,18 @@ export async function runProfileConsoleQa(input: Phase4QaInput): Promise<Phase4Q
       await edit("click('System')");await shot(`profile-${width}-system.png`)
       await edit("click('Avatars')")
     }
+    pass(step)
+    step='profile_keyboard_focus'
+    // The geometry matrix can leave the Console in the background after the
+    // final resize. Send a real Tab only after the window owns keyboard input.
+    input.console.focus()
+    input.console.webContents.focus()
+    await wait("return document.hasFocus()")
     await edit("click('Persona');document.activeElement?.blur()")
     input.console.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'}); input.console.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'})
     await wait("return document.activeElement!==document.body && getComputedStyle(document.activeElement).outlineStyle!=='none'")
-    pass('profile_keyboard_focus'); pass(step)
+    await shot('profile-keyboard-focus.png')
+    pass(step)
     step='profile_mirror_avatar_selection'
     await edit("click('Mirror')")
     await wait(`return control('Choose active avatar')?.value===${JSON.stringify(id)}`)

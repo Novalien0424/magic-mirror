@@ -6,6 +6,7 @@ import type { LoopVideoSettings, LoopVideoView, OperatorLoopSnapshot } from '../
 import type { OperatorAction } from './operator-control'
 import { besideMirror, consolePlacement, overMirror, sendQaOperatorCommand, type ConsolePlacement } from './operator-command-qa'
 import { capture, type Phase4QaInput, type Phase4QaResult } from './phase4-qa'
+import { MUSIC_ROUTE_WAIT_MS } from './airfoil-route'
 import { selectConsoleMainDisplay } from './portrait-display'
 
 const CASES = [
@@ -72,6 +73,10 @@ export async function runOperatorLoopQa(input: Phase4QaInput): Promise<Phase4QaR
     || resolve(process.env['MIRROR_PHASE4_QA_OUTPUT_DIR'] ?? '') !== resolve(input.outputDir)) {
     throw Error('phase4_qa_operator_loop_isolation_required')
   }
+  // The focused music run needs neither video settings nor a remote desktop.
+  // Keep the full operator suite's independent keyboard-focus assertions intact.
+  const musicOnly = process.env['MIRROR_OPERATOR_MUSIC_QA'] === '1'
+  const expectedCases = musicOnly ? [CASES[0], CASES[24], CASES[26], CASES[27], CASES[28]] : CASES
   let step: string = CASES[0], screenshots = 0
   const passed = new Set<string>()
   const fail = (reason: string): never => { throw Error(`phase4_qa_operator_loop_${reason}`) }
@@ -257,6 +262,11 @@ export async function runOperatorLoopQa(input: Phase4QaInput): Promise<Phase4QaR
     const status = await sendQaOperatorCommand(userData, action)
     if (status === 'timeout' || status === 'invalid') fail(`operator_command_${status}`)
     if (status !== expected) fail('normal_command_failed')
+    // The mailbox can acknowledge a show before macOS delivers key-window
+    // focus. Observe the production command without focusing the window here.
+    if (!musicOnly && status === 'success' && (action === 'show_console_main' || action === 'show_console')) {
+      await waitFor(async () => input.console.isVisible() && input.console.isFocused(), 3000)
+    }
   }
   const placement = (): ConsolePlacement => consolePlacement(input.console, input.mirror)
   const modeFile = (): Promise<string> => readFile(join(userData, 'mirror-mode.json'), 'utf8').catch(() => 'missing')
@@ -277,9 +287,9 @@ export async function runOperatorLoopQa(input: Phase4QaInput): Promise<Phase4QaR
       width: area.width - 32, height: area.height - 32 })) fail('remote_console_bounds_unexpected')
     return p
   }
-  try {
+  async function runCases(): Promise<Phase4QaResult> {
     input.onEvidence({ step: 'operator_loop_scope', status: 'metadata', item: JSON.stringify({
-      media: 'isolated_synthetic', cases: CASES.length, provider: 'not_executed', physical_audio: 'not_executed',
+      media: 'isolated_synthetic', cases: expectedCases.length, window_focus: musicOnly ? 'not_executed' : 'required', provider: 'not_executed', physical_audio: 'not_executed',
       hardware: 'not_executed', field_launcher: 'not_executed', normal_route: 'production_isolated_mailbox',
     }) })
     await waitFor(() => mirror(`return !!window.magicMirror?.getOperatorLoop
@@ -308,6 +318,8 @@ export async function runOperatorLoopQa(input: Phase4QaInput): Promise<Phase4QaR
     await returnedAvatar()
     avatarFingerprint = await fingerprint()
     pass()
+
+    if (musicOnly) return await musicCases()
 
     // Remote Console journeys (owner away, Chrome Remote Desktop on the main display).
     step = CASES[17]
@@ -678,9 +690,14 @@ export async function runOperatorLoopQa(input: Phase4QaInput): Promise<Phase4QaR
     }
     await operatorCommand('normal')
     pass({ normal: true, studio: true, play_loop: true, show_console: true })
+    return await musicCases()
+  }
+
+  async function musicCases(): Promise<Phase4QaResult> {
     step = CASES[24]
     await operatorCommand('music_loop')
-    await waitFor(async () => (await snapshot()).status === 'playing')
+    // A cold music-only start also waits for the production speaker route.
+    await waitFor(async () => (await snapshot()).status === 'playing', 15000 + (musicOnly ? MUSIC_ROUTE_WAIT_MS : 0))
     const musicGeneration = (await snapshot()).generation
     if ((await snapshot()).status !== 'playing') fail('music_not_playing')
     await operatorCommand('music_loop')
@@ -693,16 +710,23 @@ export async function runOperatorLoopQa(input: Phase4QaInput): Promise<Phase4QaR
     await shot('operator-music-loop-console.png', false, true)
     pass({ native_playback_acknowledged: true, repeated_press: true, black_mirror: true, console_preserves_playback: true })
 
-    step = CASES[25]
-    for (const action of ['normal', 'studio', 'play_loop', 'desktop'] as const) {
-      await operatorCommand('music_loop')
-      await operatorCommand(action)
-      if ((await snapshot()).mode === 'music') fail('music_not_released')
-      if (action === 'play_loop') await playing()
+    if (musicOnly) {
+      // A repeat press deliberately retains the current playlist. Release it
+      // before replacing the isolated directory with the empty fixture.
+      await operatorCommand('normal')
+      await returnedAvatar()
+    } else {
+      step = CASES[25]
+      for (const action of ['normal', 'studio', 'play_loop', 'desktop'] as const) {
+        await operatorCommand('music_loop')
+        await operatorCommand(action)
+        if ((await snapshot()).mode === 'music') fail('music_not_released')
+        if (action === 'play_loop') await playing()
+      }
+      await operatorCommand('music_loop'); await operatorCommand('show_console')
+      await click('Return to Avatar'); await returnedAvatar()
+      pass({ normal: true, studio: true, video_loop: true, desktop: true, console_return: true })
     }
-    await operatorCommand('music_loop'); await operatorCommand('show_console')
-    await click('Return to Avatar'); await returnedAvatar()
-    pass({ normal: true, studio: true, video_loop: true, desktop: true, console_return: true })
 
     step = CASES[26]
     const musicDirectory = join(userData, 'operator-loop-shared', 'MusicLoop'), moved = musicDirectory + '-saved'
@@ -780,10 +804,12 @@ export async function runOperatorLoopQa(input: Phase4QaInput): Promise<Phase4QaR
     await operatorCommand('music_loop')
     await waitFor(async () => downloads!.waiting === 1 && (await snapshot()).status === 'playing')
     pass({ pending_ms: Date.now() - waitingSince, pending_cancelled: true, no_late_restart: true, shutdown_with_playback_and_download: true })
-    if (passed.size !== CASES.length || !CASES.every(name => passed.has(name))) fail('cases_incomplete')
-    return { motionCount: 0, expressionCount: 0, sceneCount: 0, visualCount: 3,
+    if (passed.size !== expectedCases.length || !expectedCases.every(name => passed.has(name))) fail('cases_incomplete')
+    return { motionCount: 0, expressionCount: 0, sceneCount: 0, visualCount: musicOnly ? 0 : 3,
       screenshotCount: screenshots, musicAnalyser: 'not_executed', consoleCheckCount: passed.size }
-  } catch (error) {
+  }
+
+  try { return await runCases() } catch (error) {
     const reason = error instanceof Error && /^phase4_qa_[a-z_]+$/.test(error.message)
       ? error.message : 'phase4_qa_operator_loop_failed'
     const state = await snapshot().then(s => ({ mode: s.mode, status: s.status, generation: s.generation,

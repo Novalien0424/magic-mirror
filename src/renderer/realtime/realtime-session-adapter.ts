@@ -1,7 +1,7 @@
 import { RunContext } from '@openai/agents'
 import { LIVE_CONFIG } from '../../shared/live-config'
 import { LIVE_PROMPTS } from '../../shared/live-prompts'
-import { createLiveSession, type LiveExchange, type LiveOutput } from './live-session'
+import { createLiveSession, releaseLiveMicrophoneClones, type LiveExchange, type LiveOutput } from './live-session'
 import { LiveChatWork, mediaAction, type MediaWork } from './live-chat-work'
 import { REALTIME_PROMPTS, buildAuditionPrompt, buildSpeechResponse, sameSpokenQuestion } from '../../shared/realtime-prompts'
 import { danceWelcomeLine } from '../../shared/dance-prompt'
@@ -19,7 +19,7 @@ import { playSpeechScript } from './speech-script'
 import { MAGIC_MIRROR } from '../../shared/magic-mirror'
 import { IMAGE_SKILL, type ImageSkillEvent, type ImageSkillReply, type ImageSkillRequest } from '../../shared/image-skill'
 import { MemoryDialogue } from './memory-dialogue'
-import { isSpellAttempt, matchPlayRequest, matchSearchPhrase, matchYoutubePhrase, spokenCommandKey } from '../../shared/spoken-command'
+import { isSpellAttempt, matchPlayRequest, matchMediaSource, spokenCommandKey } from '../../shared/spoken-command'
 import { bindRealtimeTools, type RealtimeToolHandler, type ToolFailureReason } from './realtime-tool-bindings'
 import { mergedMediaTool } from './merged-media-tool'
 import { MediaSearchContext } from './media-search-context'
@@ -119,7 +119,7 @@ export interface CreateRealtimeSessionInput {
   readonly eventSink: RealtimeMetadataEventSink
   readonly onFailure?: RealtimeFailureCallback
   readonly onReturnToDormant?: () => void | PromiseLike<void>
-  readonly onDeveloperMode?: (enabled: boolean, identity: import('../../shared/bridge').RealtimeSessionIdentity) => void
+  readonly onDeveloperMode?: (enabled: boolean, identity: import('../../shared/bridge').RealtimeSessionIdentity, transcript: string) => void
   readonly onCameraCapture?: (identity: import('../../shared/bridge').RealtimeSessionIdentity) => Promise<import('../../shared/camera-tracking').CameraSnapshot | null>
   readonly onMediaRequest?: (request: import('../../shared/media-skill').MediaSkillRequest,
     identity: import('../../shared/bridge').RealtimeSessionIdentity) => Promise<import('../../shared/media-skill').MediaSkillResult>
@@ -558,6 +558,9 @@ export function createRealtimeSession(
   const magic = !input.preview && promptAvatar.experience?.defaultMode === 'magic' && promptAvatar.skills?.imageGeneration !== false
   const developerCommands = magic && input.onDeveloperMode ? ['進入工程模式', '退出工程模式'] : []
   const developerKeys = developerCommands.map(spokenCommandKey)
+  const wakeKey = spokenCommandKey(input.avatar?.wakePhrase ?? DEFAULT_WAKE_PHRASE)
+  const sleepKey = spokenCommandKey(input.avatar?.sleepPhrase ?? LEGACY_SLEEP_PHRASE)
+  const mediaStopKeys = new Set(REALTIME_PROMPTS.mediaStopPhrases.map(spokenCommandKey))
   const chatWork = usesLive && !magic && promptAvatar.experience?.defaultMode !== 'portrait_studio' ? new LiveChatWork({
     finished: () => chatLive?.endLookup(),
     timeout: () => {
@@ -1880,7 +1883,8 @@ export function createRealtimeSession(
       }
       finalCommandInputs.add(itemId)
       if (finalCommandInputs.size > 128) finalCommandInputs.delete(finalCommandInputs.values().next().value!)
-      const developerCommand = developerKeys.length ? developerKeys.indexOf(spokenCommandKey(transcript)) : -1
+      const transcriptKey = spokenCommandKey(transcript)
+      const developerCommand = developerKeys.indexOf(transcriptKey)
       if (developerCommand !== -1) {
         memoryInput('control', itemId)
         if (closed || returnToDormantPending || studioActive || mediaPlaybackActive || memoryLatestItem !== itemId) {
@@ -1891,7 +1895,7 @@ export function createRealtimeSession(
         interruptCommandTurn()
         notifyAudioActivity('interrupted')
         void Promise.resolve(session.interrupt()).catch(() => emitMetadata(input, 'realtime_observer_event', 'degraded', 'tool_execution_failed', sessionGeneration, createdAt))
-        input.onDeveloperMode?.(developerCommand === 0, { realtimeSessionId: input.sessionId, sessionGeneration })
+        input.onDeveloperMode?.(developerCommand === 0, { realtimeSessionId: input.sessionId, sessionGeneration }, transcript)
         return
       }
       if (imageConsent && (!memoryLatestItem || memoryLatestItem === itemId)) {
@@ -1934,10 +1938,10 @@ export function createRealtimeSession(
         notifyAudioActivity('interrupted')
         void Promise.resolve(session.interrupt()).catch(() => emitMetadata(input, 'realtime_observer_event', 'degraded', 'tool_execution_failed', sessionGeneration, createdAt))
       }
-      const wakeMatched = spokenCommandKey(transcript) === spokenCommandKey(input.avatar?.wakePhrase ?? DEFAULT_WAKE_PHRASE)
-      const mediaStopMatched = REALTIME_PROMPTS.mediaStopPhrases.some(phrase => spokenCommandKey(transcript) === spokenCommandKey(phrase))
+      const wakeMatched = transcriptKey === wakeKey
+      const mediaStopMatched = mediaStopKeys.has(transcriptKey)
       if (chatWork && !studioActive && !commandTurnOwned && itemId === memoryLatestItem) {
-        if (spokenCommandKey(transcript) === spokenCommandKey(input.avatar?.sleepPhrase ?? LEGACY_SLEEP_PHRASE))
+        if (transcriptKey === sleepKey)
           sleepTurn = memoryTurnGeneration
         if (mediaStopMatched && chatWork.media && !mediaPlaybackActive) {
           commandTurnOwned = true
@@ -1969,8 +1973,7 @@ export function createRealtimeSession(
       }
       if (mediaInput) return
       if (!studioActive && !studioTurnItems.has(itemId) && !commandTurnOwned && (!memoryLatestItem || memoryLatestItem === itemId)) {
-        const youtube = matchYoutubePhrase(transcript)
-        const searchPhrase = youtube ?? matchSearchPhrase(transcript, cloudSearchPhrase)
+        const { youtube, searchPhrase } = matchMediaSource(transcript, cloudSearchPhrase)
         youtubeTurns = youtube ? (youtube === 'alone' ? 2 : 1) : searchPhrase ? 0 : Math.max(0, youtubeTurns - 1)
         if (searchPhrase) {
           onlineTurns = searchPhrase === 'alone' ? 2 : 1
@@ -2406,6 +2409,7 @@ export function createRealtimeSession(
           mediaDevices: options.mediaDevices,
           getConstraints: options.getConstraints,
           getTrackEnabled: track => studioMutedTracks.get(track) ?? track.enabled,
+          releaseClones: releaseLiveMicrophoneClones,
           replaceTrack: async track => {
             if (closed) throw new Error('session_closed')
             const state = (transport as { connectionState?: { peerConnection?: RTCPeerConnection } }).connectionState

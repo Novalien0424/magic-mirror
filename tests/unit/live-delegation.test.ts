@@ -202,6 +202,41 @@ describe('GPT-Live Responses delegation', () => {
     await vi.waitFor(() => expect(x.report).toHaveBeenCalledWith('live_tool_stale'))
     expect(x.invoke).toHaveBeenCalledTimes(2)
   })
+  it('expires a missing Studio response and ignores it when it arrives during the next fallback', async () => {
+    vi.useFakeTimers()
+    const x = fixture(() => 1)
+    try {
+      expect(x.requestReply('first', () => true)).toBe(true)
+      const first = x.send.mock.calls.at(-1)![0].event_id
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(x.report).toHaveBeenCalledWith('live_delegation_timeout')
+      expect(x.requestReply('second', () => true)).toBe(true)
+      const second = x.send.mock.calls.at(-1)![0].event_id
+      x.handle({ ...created('late', 'late-delegation'), client_event_id: first })
+      x.handle(call('stale', 'studio_answer', '{}', 'late-delegation'))
+      x.handle(final('late', 'late-delegation'))
+      x.handle({ ...created('current', 'current-delegation'), client_event_id: second })
+      x.handle(call('fresh', 'studio_answer', '{}', 'current-delegation'))
+      x.handle(final('current', 'current-delegation'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(x.invoke).toHaveBeenCalledExactlyOnceWith('studio_answer', '{}')
+    } finally { x.close(); vi.useRealTimers() }
+  })
+  it('allows the next Studio retry after an unfinished response expires', async () => {
+    vi.useFakeTimers()
+    const x = fixture(() => 1)
+    try {
+      expect(x.requestReply('first', () => true)).toBe(true)
+      const eventId = x.send.mock.calls.at(-1)![0].event_id
+      x.handle({ ...created('unfinished', 'old'), client_event_id: eventId })
+      x.handle(call('stale', 'studio_answer', '{}', 'old'))
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(x.report).toHaveBeenCalledWith('live_delegation_timeout')
+      x.handle(final('unfinished', 'old'))
+      expect(x.invoke).not.toHaveBeenCalled()
+      expect(x.requestReply('second', () => true)).toBe(true)
+    } finally { x.close(); vi.useRealTimers() }
+  })
   it('executes complete calls serially, returns their results, and continues once', async () => {
     const x = fixture()
     let release!: (value: unknown) => void

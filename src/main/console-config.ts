@@ -794,7 +794,7 @@ export function createConsoleConfigController(
         configs.push({ wake: { ...slots.draft.wake, phrase }, tuning: undefined })
       }
       const studio = avatar.experience?.studio
-      if ((packageChanged && studio?.wakePhrase) || studioWakePhrase(studio) !== studioWakePhrase(old?.experience?.studio)) {
+      if (packageChanged || studioWakePhrase(studio) !== studioWakePhrase(old?.experience?.studio)) {
         configs.push({ wake: { ...slots.draft.wake, phrase: studioWakePhrase(studio) }, tuning: undefined })
       }
     }
