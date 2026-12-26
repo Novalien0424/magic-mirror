@@ -100,6 +100,25 @@ transitions. The screenshots showed the error and pending download controls.
 No music helper remained after shutdown. Recorded capture digests matched the
 local files for all seven passing modes.
 
+### Live API checks
+
+Five isolated LaunchAgent runs on `57aa55f` used the published Raven avatar,
+real API connections, synthetic inputs and muted hardware playback. The run
+IDs identify local evidence under `.artifacts/phase4-qa/`.
+
+| Scenario | Run ID | Live seconds | Result |
+| --- | --- | ---: | --- |
+| Decline portrait | 2026-12-26T14-36-53-277Z | 41 | Passed. One request for permission and no photo capture. |
+| Approve portrait | 2026-12-26T14-37-48-346Z | 78 | Passed. One synthetic capture and a real image edit displayed at 1024 × 1536. |
+| Conversation | 2026-12-26T14-39-16-034Z | 50 | Failed. Mandarin, audio and mouth movement passed. The app accepted the language tool call, then output contained Chinese during the English check. |
+| Studio silence | 2026-12-26T14-40-26-893Z | 112 | Passed. Name fallback, question timeout and farewell completed without a painting. |
+| Conversation retry | 2026-12-26T14-42-33-688Z | 34 | Passed on the same build and criteria, including the English reply. |
+
+All five sessions closed and released their connections after 315 total live
+seconds. No unexpected tool calls or protocol errors were reported. The English
+switch remains intermittent. The evidence cannot distinguish an incorrect
+language selection from an incorrect spoken response.
+
 ### Remaining boundaries
 
 - Both full operator runs put the Console on display 4 beside the portrait
@@ -117,5 +136,5 @@ local files for all seven passing modes.
 - The camera checks used synthetic data and native sizing logic. Spoken
   activation, camera framing with consenting people, sustained live microphone
   recovery, provider replies after timeouts and actual cloud-library latency
-  remain field checks. No live generation, settings maintenance or product
-  phase advancement was performed.
+  remain field checks. No settings maintenance or product phase advancement
+  was performed.

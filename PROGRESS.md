@@ -27,11 +27,20 @@ The preview does not authorize a photo.
 
 ## QA and runtime
 
+**23:56 Taipei.** The deployed build fingerprint, four native signatures and
+installed LaunchAgent settings matched the field checkout. Electron is stopped
+and the app and QA jobs are unloaded. The next operator start uses this build.
+
+The [live API checks](docs/testing/runtime-review-2026-12-26.md#live-api-checks)
+covered five isolated sessions on `57aa55f`. Consent, portrait rendering,
+Studio silence and shutdown passed. The English switch failed once and passed
+on the unchanged retry. Keep both results and check language selection and
+spoken output separately in the next live evaluation.
+
 **22:25 Taipei.** The final full run on `6c1ed2b` passed 3,311 tests with
 ten opt-in skips. Both typechecks, the rebuilt output stamp, all four native
 helper signatures and installed LaunchAgent configuration passed verification.
-Electron is stopped and the LaunchAgent remains unloaded as on arrival. The
-next operator start uses the new build. No camera or music worker remained.
+No camera or music worker remained.
 Jabra and A1 read back at 79.9% and 60% after restoration.
 
 Both typechecks passed. The initial cold-cache run found a pre-paint black
