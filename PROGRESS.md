@@ -2,7 +2,8 @@
 
 ## Current delivery
 
-See the [conversation checks](docs/testing/live-turns-2026-12-27.md) for Live turn taking and visual recall.
+The deployed runtime is `a055cec`. See the [conversation checks](docs/testing/live-turns-2026-12-27.md)
+for Live turn taking and visual recall.
 The direct photo and camera paths and Studio shutdown fix are in `832f602`.
 The earlier voice-level fix is in `9668a7d` and the wish flow is in `732ead2`.
 The canonical Mac checkout is `/Users/novalien0424/magic-mirror` on
@@ -50,13 +51,17 @@ early answer once. Overlapping voices left the original video selection
 intact. The [report](docs/testing/live-turns-2026-12-27.md) includes the
 initial camera, Studio and output restoration failures.
 
-At 18:24 Taipei the production app and isolated QA jobs were unloaded.
+At the 21:13 Taipei clock-out check, the app and all QA jobs were stopped.
 The build fingerprint, four native helper signatures and installed
 LaunchAgent plist matched. Airfoil retained four connected outputs and
 the calibrated Jabra, A1 and Edifier levels were restored. Earlier field
 checks covered physical mic openings, TV standby and Engineer entry and exit.
 The temporary personal fixture test saved zero photos and its writer was
 removed. No manual session is pending.
+
+Cleanup removed [22 reviewed QA runs](docs/testing/qa-cleanup-2026-12-27.md)
+and temporary test tools. All 26 failed runs, linked evidence and screenshot
+sets were retained. No runtime code or operator settings changed at clock-out.
 
 ## Remaining field checks
 
