@@ -1634,6 +1634,44 @@ describe('Mirror App realtime runtime composition', () => {
     })
   })
 
+  it('ignores a credential that arrives after a stop has been acknowledged', async () => {
+    const bridgeState = createRuntimeBridge()
+    const ownerState = createRuntimeOwner()
+    let resolveCredential!: (value: TransientRealtimeSecretResult) => void
+    bridgeState.requestRealtimeClientSecret.mockReturnValueOnce(new Promise(resolve => { resolveCredential = resolve }))
+    const cleanup = subscribeMirrorRealtimeRuntime(bridgeState.bridge, ownerState.owner)
+    bridgeState.commandHandlers[0]?.({ operation: 'start', reason: 'manual_start' })
+    bridgeState.commandHandlers[0]?.({ operation: 'stop', reason: 'manual_stop' })
+    await flushRuntimeComposition()
+    resolveCredential(acceptedSecret(syntheticBundle(1)))
+    await flushRuntimeComposition()
+
+    expect(ownerState.start).not.toHaveBeenCalled()
+    expect(bridgeState.reportRealtimeRuntimeOutcome).toHaveBeenCalledExactlyOnceWith({
+      operation: 'stop', status: 'success', reason: 'stopped',
+    })
+    cleanup()
+  })
+
+  it('displays microphone timeout and reports the same bounded reason to Main', async () => {
+    const bridgeState = createRuntimeBridge()
+    bridgeState.requestRealtimeClientSecret.mockResolvedValueOnce(acceptedSecret(syntheticBundle(1)))
+    const ownerState = createRuntimeOwner()
+    ownerState.start.mockResolvedValueOnce({
+      ...runtimeOutcome('start', 'start_media_stream_timeout'), status: 'failed',
+    })
+    const microphoneTimeout = vi.fn()
+    const cleanup = subscribeMirrorRealtimeRuntime(bridgeState.bridge, ownerState.owner, undefined, microphoneTimeout)
+    bridgeState.commandHandlers[0]?.({ operation: 'start', reason: 'manual_start' })
+    await flushRuntimeComposition()
+
+    expect(microphoneTimeout).toHaveBeenCalledTimes(1)
+    expectBoundedReport(bridgeState.reportRealtimeRuntimeOutcome.mock.calls[0]?.[0], {
+      operation: 'start', status: 'failed', reason: 'start_media_stream_timeout',
+    })
+    cleanup()
+  })
+
   it('ignores stale callbacks and late credentials while StrictMode-style setup/dispose/setup isolates owners', async () => {
     const bridgeState = createRuntimeBridge()
     const firstOwner = createRuntimeOwner()

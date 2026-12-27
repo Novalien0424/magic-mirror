@@ -2,6 +2,7 @@ import { SAMPLE_STUDIO_CONCEPT, studioConceptDirection, studioConceptDirectionIs
 import * as React from 'react'
 import { useState } from 'react'
 import type { AvatarProfile } from '../../shared/avatar-profiles'
+import { rebindWakeTuning } from '../../shared/avatar-wake-settings'
 import {
   defaultExperience, parseAvatarExperience, STUDIO_FAILURE_INFO, STUDIO_FAILURE_KEYS, STUDIO_IMAGE_LINE_MAX, STUDIO_IMAGE_PROMPT_INFO,
   STUDIO_IMAGE_PROMPT_KEYS, STUDIO_MAX_GUESTS, STUDIO_MAX_QUESTIONS, STUDIO_CHARACTER_MAX, STUDIO_FAREWELL_LINES, studioCharacterIssue,
@@ -266,7 +267,10 @@ export function ExperiencesEditor({ avatar, disabled, onChange }: {
   const studio = experience.studio
   const issues = experienceIssues(experience)
   const issueCount = Object.keys(issues).length
-  const set = (next: AvatarExperience): void => { if (!disabled) onChange({ ...avatar, experience: next }) }
+  const set = (next: AvatarExperience): void => {
+    if (!disabled) onChange({ ...avatar, experience: next,
+      studioWakeTuning: rebindWakeTuning(avatar.studioWakeTuning, studioWakePhrase(next.studio)) })
+  }
   // An undefined value removes the edit, so the versioned default (or Persona) applies again.
   const setStudio = (patch: Partial<StudioSettings>): void => {
     const next: Record<string, unknown> = { ...studio, ...patch }
@@ -294,7 +298,7 @@ export function ExperiencesEditor({ avatar, disabled, onChange }: {
       <legend>1 · Start</legend>
       <div className="experiences-editor__grid experiences-editor__grid--2">
         <div>
-          <HelpField help={FIELD_HELP.studioWakePhrase} error={issues.wakePhrase}>Studio wake phrase{studio.wakePhrase !== undefined ? ' · edited' : ''}<input type="text" lang="zh-Hant"
+          <HelpField fieldPath={`avatar.${avatar.id}.experience.studio.wakePhrase`} help={FIELD_HELP.studioWakePhrase} error={issues.wakePhrase}>Studio wake phrase{studio.wakePhrase !== undefined ? ' · edited' : ''}<input type="text" lang="zh-Hant"
             maxLength={96} value={studioWakePhrase(studio)} onChange={e => setStudio({ wakePhrase: e.currentTarget.value === STUDIO_DEFAULT_WAKE_PHRASE ? undefined : e.currentTarget.value })} /></HelpField>
           <div className="experiences-editor__reset-row">
             <button type="button" disabled={disabled || studio.wakePhrase === undefined} onClick={() => setStudio({ wakePhrase: undefined })}>Reset wake phrase to default</button>

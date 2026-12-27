@@ -37,11 +37,14 @@ The **Magic Mirror Controls** page has four keys:
 MIRROR CHAT selects normal Conversation mode, including from Desktop or loop playback.
 It retains the Start Magic Mirror launcher and the internal `start` action, called START below.
 MAGIC MIRROR selects the original Magic Mirror experience. Switching into or out of
-it ends the current voice visit. Use the normal avatar wake phrase. Ask “Mirror,
+it ends the current voice visit. Wake Magic Mirror with 「魔鏡阿魔鏡」. Ask “Mirror,
 mirror, who is the fairest of them all?” for a luminous portrait, or answer “Who
-would you like to become?” with a role such as “an astronaut.” Each new portrait
-needs spoken permission (“use my photo” or 「使用我的照片」) before the countdown.
-“Cancel” or 「取消」 declines. Stand nearest the camera with your whole face visible.
+would you like to become?” with a role such as “an astronaut.” During the active visit the mirror compares recent camera frames in memory.
+A wish starts a portrait immediately, with no confirmation or countdown.
+Position a notice outside the mirror so guests know how their photo will be used
+before they step into view. Stand nearest the camera with your whole face visible.
+Say 「進入工程模式」 during an active Magic Mirror visit to see the camera framing.
+Say 「退出工程模式」 to close it. The preview also closes when the visit ends.
 The app sends the selected photo to the OpenAI Images API and keeps the photo and
 artwork in memory. Revisions use the displayed artwork. The mode requires the
 avatar’s Image generation skill and uses the app’s OpenAI API account. Interactive

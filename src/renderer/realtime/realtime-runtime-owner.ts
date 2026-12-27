@@ -4,49 +4,14 @@ import type {
 } from '../../../src/shared/bridge'
 import type { PlaybackCompletionResult } from './playback-completion'
 import type { RealtimeSessionHandle } from './realtime-session-adapter'
+import {
+  connectUntilAborted, createInitialMicrophone, InitialMicrophoneTimeout, readValidatedConnectFailureToken,
+  START_FAILURE_REASON_BY_STAGE, type RealtimeRuntimeStartStage, waitForStartupRelease,
+} from './realtime-startup'
 
 type MaybePromise<T> = T | PromiseLike<T>
 
 const START_FAILURE_CLOSE_REASON = 'start_failed'
-
-type RealtimeRuntimeStartStage =
-  | 'media_stream'
-  | 'audio_output'
-  | 'session_create'
-  | 'mic_owner_create'
-  | 'mic_acquire'
-  | 'playback_transport'
-  | 'cleanup_factory'
-  | 'connect'
-
-const START_FAILURE_REASON_BY_STAGE: Readonly<
-  Record<RealtimeRuntimeStartStage, string>
-> = Object.freeze({
-  media_stream: 'start_media_stream_failed',
-  audio_output: 'start_audio_output_failed',
-  session_create: 'start_session_create_failed',
-  mic_owner_create: 'start_mic_owner_create_failed',
-  mic_acquire: 'start_mic_acquire_failed',
-  playback_transport: 'start_playback_transport_failed',
-  cleanup_factory: 'start_cleanup_factory_failed',
-  connect: 'start_connect_failed',
-})
-
-const START_CONNECT_FAILURE_TOKENS = Object.freeze([
-  'start_connect_credential_missing',
-  'start_connect_ephemeral_key_required',
-  'start_connect_setup_closed',
-  'start_connect_sdp_offer_failed',
-  'start_connect_sdp_answer_failed',
-  'start_connect_bad_request',
-  'start_connect_auth_failed',
-  'start_connect_permission_failed',
-  'start_connect_not_found',
-  'start_connect_rate_limited',
-  'start_connect_service_unavailable',
-  'start_connect_network_failed',
-  'start_connect_transport_failed',
-] as const)
 
 export type RealtimeRuntimeState =
   | 'idle'
@@ -84,22 +49,6 @@ export interface RealtimeRuntimeAudioOutput {
 
 export type RealtimeRuntimeSession = RealtimeSessionHandle
 
-function readValidatedConnectFailureToken(
-  session: RealtimeRuntimeSession,
-): string | undefined {
-  try {
-    const getToken = session.getLastConnectFailureToken
-    if (typeof getToken !== 'function') return undefined
-    const token = getToken()
-    return typeof token === 'string' &&
-      (START_CONNECT_FAILURE_TOKENS as readonly string[]).includes(token)
-      ? token
-      : undefined
-  } catch {
-    return undefined
-  }
-}
-
 export interface RealtimeRuntimeMicOwner {
   readonly acquire: (stream: MediaStream) => MaybePromise<void>
   readonly release: () => MaybePromise<void>
@@ -128,7 +77,7 @@ export type RealtimeRuntimeEventSink = (
 ) => void | PromiseLike<void>
 
 export interface RealtimeRuntimeOwnerDependencies {
-  readonly acquireMediaStream: () => MaybePromise<MediaStream>
+  readonly acquireMediaStream: (signal?: AbortSignal) => MaybePromise<MediaStream>
   readonly createAudioOutput: (bundle: Readonly<RealtimeSessionStartBundleValue>) => MaybePromise<RealtimeRuntimeAudioOutput>
   readonly createSession: (
     bundle: Readonly<RealtimeSessionStartBundleValue>,
@@ -285,6 +234,8 @@ export function createRealtimeRuntimeOwner(
     current?.session.setMediaPlayback?.(active)
   }
   let startPromise: Promise<RealtimeRuntimeOutcome> | undefined
+  let startAbort: AbortController | undefined
+  let failedStart: PartialStartResources | undefined
   let rolloverPromise: Promise<RealtimeRuntimeOutcome> | undefined
   let rolloverAbort: AbortController | undefined
 
@@ -382,6 +333,12 @@ export function createRealtimeRuntimeOwner(
     }
   }
 
+  const initialMicrophone = createInitialMicrophone(dependencies.acquireMediaStream, async stream => {
+    const report: CleanupReport = { attemptedSteps: [], failedSteps: [] }
+    await stopStream(stream, report)
+    return report.failedSteps.length === 0
+  })
+
   const cleanupResources = async (
     owned: OwnedResources,
     boundary: RealtimeRuntimeCleanupBoundary,
@@ -447,12 +404,14 @@ export function createRealtimeRuntimeOwner(
 
   const performStart = async (
     bundle: Readonly<RealtimeSessionStartBundleValue>,
+    signal: AbortSignal,
   ): Promise<RealtimeRuntimeOutcome> => {
     let stage: RealtimeRuntimeStartStage = 'media_stream'
     const partial: PartialStartResources = {}
 
     try {
-      partial.stream = await dependencies.acquireMediaStream()
+      partial.stream = await initialMicrophone.acquire(signal)
+      signal.throwIfAborted()
       stage = 'audio_output'
       partial.audioOutput = await dependencies.createAudioOutput(bundle)
       stage = 'session_create'
@@ -471,7 +430,8 @@ export function createRealtimeRuntimeOwner(
       stage = 'cleanup_factory'
       partial.cleanup = await dependencies.createCleanup(partial.session)
       stage = 'connect'
-      await partial.session.connect()
+      await connectUntilAborted(() => partial.session!.connect(), signal)
+      signal.throwIfAborted()
 
       const identity = freezeIdentity(bundle.identity)
       current = {
@@ -487,15 +447,18 @@ export function createRealtimeRuntimeOwner(
       if (mediaPlayback) setMediaPlayback(true)
       observeCompletedTranscripts(current)
       return result('start', 'success', 'started')
-    } catch {
-      const reason = stage === 'connect' && partial.session !== undefined
+    } catch (failure) {
+      const reason = failure instanceof InitialMicrophoneTimeout ? 'start_media_stream_timeout'
+        : signal.aborted ? 'start_cancelled'
+        : stage === 'connect' && partial.session !== undefined
         ? readValidatedConnectFailureToken(partial.session)
           ?? START_FAILURE_REASON_BY_STAGE[stage]
         : START_FAILURE_REASON_BY_STAGE[stage]
       const cleanup = await cleanupPartialStart(partial)
+      if (cleanup.failedSteps.length) failedStart = partial
       current = undefined
       if (state !== 'disposed') state = 'idle'
-      return result('start', 'failed', reason, {
+      return result('start', 'failed', failedStart ? 'start_cleanup_failed' : reason, {
         cleanup: 'attempted',
         attemptedSteps: cleanup.attemptedSteps,
         failedSteps: cleanup.failedSteps,
@@ -516,12 +479,14 @@ export function createRealtimeRuntimeOwner(
     if (state !== 'idle') {
       return Promise.resolve(result('start', 'ignored', 'start_requires_idle'))
     }
+    if (initialMicrophone.pending || failedStart) return Promise.resolve(result('start', 'failed', 'start_cleanup_failed'))
 
     state = 'starting'
-    const operation = performStart(bundle)
+    startAbort = new AbortController()
+    const operation = performStart(bundle, startAbort.signal)
     startPromise = operation
     void operation.finally(() => {
-      if (startPromise === operation) startPromise = undefined
+      if (startPromise === operation) { startPromise = undefined; startAbort = undefined }
     }).catch(() => undefined)
     return operation
   }
@@ -712,11 +677,26 @@ export function createRealtimeRuntimeOwner(
       return stop(boundary)
     }
     if (startPromise !== undefined) {
-      await startPromise
+      if (boundary !== 'close') startAbort?.abort()
+      if (!await waitForStartupRelease(startPromise.then(() => true, () => false))) {
+        return result('stop', 'failed', 'stop_start_cleanup_pending')
+      }
       return stop(boundary)
     }
-    if (current === undefined) return result('stop', 'ignored', 'stop_no_active_session')
+    if (initialMicrophone.pending && !await initialMicrophone.waitForRelease()) {
+      return result('stop', 'failed', 'stop_start_media_stream_pending')
+    }
     if (state === 'stopping') return result('stop', 'ignored', 'stop_in_progress')
+    if (failedStart) {
+      state = 'stopping'
+      const cleanup = await cleanupPartialStart(failedStart)
+      state = 'idle'
+      if (!cleanup.failedSteps.length) failedStart = undefined
+      return result('stop', failedStart ? 'failed' : 'success', failedStart ? 'stop_cleanup_failed' : 'stopped', {
+        cleanup: 'attempted', ...cleanup,
+      })
+    }
+    if (current === undefined) return result('stop', 'ignored', 'stop_no_active_session')
 
     state = 'stopping'
     const owned = current
@@ -744,7 +724,10 @@ export function createRealtimeRuntimeOwner(
       rolloverAbort?.abort()
       await rolloverPromise
     }
-    if (startPromise !== undefined) await startPromise
+    if (startPromise !== undefined || initialMicrophone.pending || failedStart) {
+      const stopped = await stop('dispose')
+      if (stopped.status === 'failed') return result('dispose', 'failed', stopped.reason)
+    }
 
     const owned = current
     if (owned === undefined) {

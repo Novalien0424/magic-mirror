@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { AVATAR_VOICES, canUseAvatarResource, type AvatarCatalog, type AvatarWakeTuning } from '../../shared/avatar-profiles'
+import { AVATAR_VOICES, canUseAvatarResource, type AvatarCatalog } from '../../shared/avatar-profiles'
+import { avatarWakeSettings, WAKE_TUNING_FIELDS } from '../../shared/avatar-wake-settings'
 import { DEFAULT_VOICE_EFFECTS } from '../../shared/voice-effects'
 import { DEFAULT_MEDIA_SKILL } from '../../shared/media-skill'
 import { DEFAULT_AVATAR_SKILLS } from '../../shared/avatar-skills'
@@ -39,6 +40,14 @@ const mediaSkillSchema = z.object({
     }
   })
 })
+const wakeTuningSchema = z.object({
+  phrase: z.string().trim().refine(validSpokenPhrase, 'Invalid wake tuning phrase'),
+  enabled: z.boolean(),
+  threshold: z.number().finite().min(0).max(1).optional(),
+  score: z.number().finite().positive().max(100).optional(),
+  numTrailingBlanks: z.number().int().min(1).max(100).optional(),
+}).strict().optional()
+
 export const avatarCatalogSchema = z.object({
   activeAvatarId: id,
   avatars: z.array(z.object({
@@ -59,13 +68,9 @@ export const avatarCatalogSchema = z.object({
     magicWakePhrase: z.string().refine(validSpokenPhrase, 'Invalid Magic Mirror wake phrase').transform(value => value.trim()).optional(),
     sleepPhrase: z.string().trim().refine(validSpokenPhrase, 'Invalid sleep phrase').optional(),
     cloudSearchPhrase: z.string().trim().refine(validSpokenPhrase, 'Invalid online search phrase').optional(),
-    wakeTuning: z.object({
-      phrase: z.string().trim().refine(validSpokenPhrase, 'Invalid wake tuning phrase'),
-      enabled: z.boolean(),
-      threshold: z.number().finite().min(0).max(1).optional(),
-      score: z.number().finite().positive().max(100).optional(),
-      numTrailingBlanks: z.number().int().min(1).max(100).optional(),
-    }).strict().optional(),
+    wakeTuning: wakeTuningSchema,
+    magicWakeTuning: wakeTuningSchema,
+    studioWakeTuning: wakeTuningSchema,
   }).strict()).min(1).max(32),
   locks: z.array(z.object({ kind: z.enum(['visual', 'music', 'action']), resourceId: id, avatarId: id }).strict()).max(1024),
   models: z.array(z.object({ id, name: z.string().trim().min(1).max(80),
@@ -99,10 +104,11 @@ export function validateAvatarReferences(config: Pick<MirrorConfig, 'wake' | 'vi
     if (!resources[lock.kind].some(item => item.id === lock.resourceId)) fail(['locks', index])
   })
   catalog.avatars.forEach((avatar, index) => {
-    const wakePhrase = avatar.wakePhrase ?? config.wake.phrase
-    const tuning = avatar.wakeTuning as AvatarWakeTuning | undefined
-    if (tuning && tuning.phrase !== wakePhrase) {
-      context.addIssue({ code: 'custom', path: ['avatarCatalog', 'avatars', index, 'wakeTuning', 'phrase'], message: 'Wake tuning is bound to a different phrase' })
+    for (const mode of ['conversation', 'magic', 'studio'] as const) {
+      const { phrase, tuning } = avatarWakeSettings(avatar, mode, config.wake.phrase)
+      if (tuning && tuning.phrase !== phrase) {
+        context.addIssue({ code: 'custom', path: ['avatarCatalog', 'avatars', index, WAKE_TUNING_FIELDS[mode], 'phrase'], message: 'Wake tuning is bound to a different phrase' })
+      }
     }
     const allowed = (kind: 'visual' | 'music' | 'action', resourceId: string) =>
       resources[kind].some(item => item.id === resourceId) && canUseAvatarResource(catalog, avatar.id, kind, resourceId)

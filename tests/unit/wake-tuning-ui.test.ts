@@ -25,6 +25,13 @@ describe('effective wake tuning values', () => {
     expect(render(true)).toContain('2.5 (package)')
     expect(render(true, false)).toContain('0.27 (package)')
   })
+  it('offers a labelled selector for the three wake modes', () => {
+    const html = render(false)
+    expect(html).toContain('Wake tuning mode')
+    expect(html).toContain('<option value="conversation" selected="">Mirror Chat</option>')
+    expect(html).toContain('<option value="magic">Magic Mirror</option>')
+    expect(html).toContain('<option value="studio">Interactive Studio</option>')
+  })
   it('shows unavailable package data honestly while retaining explicit overrides', () => {
     const html = render(true, true, false)
     expect(html).toContain('Package values unavailable')

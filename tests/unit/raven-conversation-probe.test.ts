@@ -18,6 +18,16 @@ function probe(globals: Record<string, unknown> = {}, physical = false, memory =
 }
 
 describe('Raven real protocol observation', () => {
+  it('only counts a matching naturally completed opening cue as a greeting', () => {
+    const { q, emit } = probe()
+    emit({ type: 'output_audio_buffer.started', response_id: 'first' })
+    emit({ type: 'output_audio_buffer.cleared', response_id: 'first' })
+    emit({ type: 'output_audio_buffer.stopped', response_id: 'unrelated' })
+    expect(q.greetingCompleted).toBe(false)
+    emit({ type: 'output_audio_buffer.started', response_id: 'second' })
+    emit({ type: 'output_audio_buffer.stopped', response_id: 'second' })
+    expect(q.greetingCompleted).toBe(true)
+  })
   it('observes image requests, grounded input, reveal speech and cleanup without changing them', () => {
     const { q, send, emit } = probe()
     send({ type: 'conversation.item.create', item: { id: 'image_1_1', role: 'user', content: [{ type: 'input_image', image_url: 'data:image/jpeg;base64,cGhvdG8=' }] } })

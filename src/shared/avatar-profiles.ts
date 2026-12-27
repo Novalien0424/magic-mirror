@@ -52,6 +52,8 @@ export interface AvatarProfile {
   sleepPhrase?: string
   cloudSearchPhrase?: string
   wakeTuning?: AvatarWakeTuning
+  magicWakeTuning?: AvatarWakeTuning
+  studioWakeTuning?: AvatarWakeTuning
 }
 export interface AvatarResourceLock {
   kind: 'visual' | 'music' | 'action'

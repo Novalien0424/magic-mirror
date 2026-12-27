@@ -160,6 +160,45 @@ describe('Main lifecycle remediation', () => {
     expect(rebuild).not.toHaveBeenCalled()
     await runtime.shutdown()
   })
+  it.each(['start_media_stream_timeout', 'start_cleanup_failed'])('waits for renderer release after %s before restoring wake', async reason => {
+    vi.useFakeTimers()
+    const fatal = vi.fn(), acquire = vi.fn(async () => success), commands: string[] = []
+    const runtime = createTestRuntime({ onFatalFailure: fatal,
+      wakeMicrophoneHandoff: { release: async () => success, acquire },
+      dispatchRealtimeRuntimeCommand: command => { commands.push(command.operation); return { status: 'success', reason: 'runtime_command_delivered' } } })
+    await startRuntime(runtime)
+    await runtime.handleRealtimeRuntimeOutcome({ operation: 'start', status: 'failed', reason })
+    expect(commands).toEqual(['start', 'stop'])
+    expect(runtime.snapshot()).toMatchObject({ lifecycle: 'suspending', lastError: { module: 'audio', error_code: reason } })
+    expect(runtime.handleRealtimeRuntimeOutcome({ operation: 'start', status: 'success', reason: 'late_connected' })).toMatchObject({ status: 'ignored' })
+    expect(acquire).not.toHaveBeenCalled()
+    await runtime.handleRealtimeRuntimeOutcome({ operation: 'stop', status: 'success', reason: 'stopped' })
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(runtime.snapshot().lifecycle).toBe('dormant')
+    expect(acquire).toHaveBeenCalledOnce()
+    expect(fatal).not.toHaveBeenCalled()
+    await runtime.shutdown()
+  })
+  it('keeps wake closed while a late microphone request prevents cleanup', async () => {
+    vi.useFakeTimers()
+    const fatal = vi.fn(), rebuild = vi.fn(async () => success), acquire = vi.fn(async () => success), commands: string[] = []
+    const runtime = createTestRuntime({ onFatalFailure: fatal, rebuildWakeOwner: rebuild,
+      wakeMicrophoneHandoff: { release: async () => success, acquire },
+      dispatchRealtimeRuntimeCommand: command => { commands.push(command.operation); return { status: 'success', reason: 'runtime_command_delivered' } } })
+    await startRuntime(runtime)
+    await runtime.handleRealtimeRuntimeOutcome({ operation: 'start', status: 'failed', reason: 'start_media_stream_timeout' })
+    await runtime.handleRealtimeRuntimeOutcome({ operation: 'stop', status: 'failed', reason: 'stop_start_media_stream_pending' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(commands).toEqual(['start', 'stop', 'stop'])
+    expect(runtime.snapshot().lifecycle).toBe('maintenance')
+    expect(acquire).not.toHaveBeenCalled()
+    await runtime.handleRealtimeRuntimeOutcome({ operation: 'stop', status: 'success', reason: 'stopped' })
+    expect(acquire).toHaveBeenCalledOnce()
+    expect(rebuild).toHaveBeenCalledOnce()
+    expect(runtime.snapshot().lifecycle).toBe('dormant')
+    expect(fatal).not.toHaveBeenCalled()
+    await runtime.shutdown()
+  })
   it('treats activation timeout as cloud failure only after renderer stop, without using the audio retry', async () => {
     vi.useFakeTimers()
     const fatal = vi.fn(), rebuild = vi.fn(async () => success), acquire = vi.fn(async () => success), commands: string[] = []
@@ -816,6 +855,26 @@ describe('BootRuntime configured model availability probe', () => {
     await startRuntime(runtime)
     expect(await runtime.getPublishedWakeConfigForRuntime()).toEqual({ ...source.wake, phrase: '魔鏡你好' })
     expect((await runtime.requestRealtimeClientSecret()).avatar?.wakePhrase).toBe('魔鏡你好')
+    await runtime.shutdown()
+  })
+
+  it('selects only the published tuning for the current mode and active avatar', async () => {
+    const source = JSON.parse(readFileSync('resources/config/default.json', 'utf8')) as MirrorConfig
+    source.avatarCatalog = avatarCatalogFor(source)
+    const avatar = source.avatarCatalog.avatars[0]!
+    avatar.wakeTuning = { enabled: true, phrase: source.wake.phrase, threshold: 0.55 }
+    avatar.magicWakeTuning = { enabled: true, phrase: '魔鏡阿魔鏡', threshold: 0.23 }
+    avatar.studioWakeTuning = { enabled: true, phrase: '招喚渡鴉使者', score: 1.2 }
+    // Even when Chat and Magic Mirror use identical words, their tuning stays independent.
+    let mode: 'conversation' | 'studio' | 'magic' = 'conversation'
+    const runtime = createTestRuntime({
+      currentMirrorMode: () => mode, initialize: async () => ({ active: source }), read: async () => ({ active: source }),
+    })
+    expect(await runtime.getPublishedWakeConfigForRuntime()).toMatchObject({ tuning: avatar.wakeTuning })
+    mode = 'magic'
+    expect(await runtime.getPublishedWakeConfigForRuntime()).toMatchObject({ phrase: '魔鏡阿魔鏡', tuning: avatar.magicWakeTuning })
+    mode = 'studio'
+    expect(await runtime.getPublishedWakeConfigForRuntime()).toMatchObject({ phrase: '招喚渡鴉使者', tuning: avatar.studioWakeTuning })
     await runtime.shutdown()
   })
 

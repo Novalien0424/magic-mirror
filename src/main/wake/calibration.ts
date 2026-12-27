@@ -98,12 +98,15 @@ export function createWakeCalibration(input: {
         ? 'wake_native_score_unavailable' : 'wake_calibration_failed')
     }
   })
+  const unownedSnapshot = (reason: string | null = null): WakeCalibrationSnapshot => ({
+    ...snapshot(), status: reason ? 'failed' : 'stopped', sessionId: null,
+    settings: null, detections: 0, lastDetectionAgeMs: null, reason,
+  })
   const command = async (request: WakeCalibrationCommand): Promise<WakeCalibrationSnapshot> => {
-    if (request.type === 'status') return { ...snapshot(), status: 'stopped', sessionId: null,
-      settings: null, detections: 0, lastDetectionAgeMs: null, reason: null }
+    if (request.type === 'status') return unownedSnapshot()
     if (request.type === 'start') {
       await queue
-      if (trial) return Promise.resolve(snapshot('wake_calibration_busy'))
+      if (trial) return unownedSnapshot('wake_calibration_busy')
       const supervisor = input.supervisor()
       const original = supervisor?.configuration()
       if (!original || !input.canListen()) return Promise.resolve(snapshot('wake_calibration_requires_sleep'))
@@ -113,7 +116,7 @@ export function createWakeCalibration(input: {
       renew()
       return apply(current, request.settings)
     }
-    if (!trial || request.sessionId !== trial.id) return Promise.resolve(snapshot('wake_calibration_expired'))
+    if (!trial || request.sessionId !== trial.id) return unownedSnapshot('wake_calibration_expired')
     if (request.type === 'stop') return stop(true)
     renew()
     if (request.type === 'read') return Promise.resolve(snapshot())

@@ -184,6 +184,77 @@ describe("Realtime runtime owner", () => {
     expect(f.mic.acquire).toHaveBeenCalledWith(f.stream);
   });
 
+  it("times out a stalled microphone without releasing ownership before all late tracks stop", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      const capture = deferred<MediaStream>();
+      const tracks = [{ stop: vi.fn() }, { stop: vi.fn() }];
+      vi.mocked(f.dependencies.acquireMediaStream).mockReturnValueOnce(capture.promise);
+      const start = f.owner.start(bundle());
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(await start).toMatchObject({ status: "failed", reason: "start_media_stream_timeout" });
+      expect(f.dependencies.createAudioOutput).not.toHaveBeenCalled();
+
+      const earlyStop = f.owner.stop();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await earlyStop).toMatchObject({ status: "failed", reason: "stop_start_media_stream_pending" });
+      expect(await f.owner.start(bundle("session-2", 2))).toMatchObject({ status: "failed" });
+      expect(f.dependencies.acquireMediaStream).toHaveBeenCalledTimes(1);
+
+      const retryStop = f.owner.stop();
+      capture.resolve({ getTracks: () => tracks } as unknown as MediaStream);
+      expect(await retryStop).toMatchObject({ status: "ignored", reason: "stop_no_active_session" });
+      for (const track of tracks) expect(track.stop).toHaveBeenCalledTimes(1);
+      expect(await f.owner.start(bundle())).toMatchObject({ status: "success" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retires the starting connection immediately when a stop arrives", async () => {
+    const f = fixture();
+    const connecting = deferred<void>();
+    vi.mocked(f.oldSession.connect).mockReturnValueOnce(connecting.promise);
+    const start = f.owner.start(bundle());
+    await vi.waitFor(() => expect(f.oldSession.connect).toHaveBeenCalledTimes(1));
+    expect(await f.owner.stop()).toMatchObject({ reason: "stop_no_active_session" });
+    expect(await start).toMatchObject({ status: "failed", reason: "start_cancelled" });
+    expect(f.mic.release).toHaveBeenCalledTimes(1);
+    connecting.resolve();
+    await Promise.resolve();
+    expect(f.owner.getSnapshot()).toEqual({ state: "idle" });
+  });
+
+  it("holds stop until a canceled microphone request that resolves late has stopped", async () => {
+    const f = fixture();
+    const capture = deferred<MediaStream>();
+    const track = { stop: vi.fn() };
+    vi.mocked(f.dependencies.acquireMediaStream).mockReturnValueOnce(capture.promise);
+    const start = f.owner.start(bundle());
+    await Promise.resolve();
+    const stop = f.owner.stop();
+    const stopped = vi.fn();
+    void stop.then(stopped);
+    expect(await start).toMatchObject({ status: "failed", reason: "start_cancelled" });
+    expect(stopped).not.toHaveBeenCalled();
+    capture.resolve({ getTracks: () => [track] } as unknown as MediaStream);
+    expect(await stop).toMatchObject({ reason: "stop_no_active_session" });
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(f.dependencies.createAudioOutput).not.toHaveBeenCalled();
+  });
+
+  it("requires a successful cleanup retry after startup fails to release its mic", async () => {
+    const f = fixture();
+    vi.mocked(f.oldSession.connect).mockRejectedValueOnce(new Error("connect failure"));
+    vi.mocked(f.mic.release).mockRejectedValueOnce(new Error("release failure"));
+    expect(await f.owner.start(bundle())).toMatchObject({
+      status: "failed", reason: "start_cleanup_failed", failedSteps: ["mic_release"],
+    });
+    expect(await f.owner.stop()).toMatchObject({ status: "success", reason: "stopped" });
+    expect(f.mic.release).toHaveBeenCalledTimes(2);
+  });
+
   it('forwards the same RAM-only input item boundary into completed transcript handling', async () => {
     const f = fixture();
     let createdListener: ((itemId: string) => void) | undefined;

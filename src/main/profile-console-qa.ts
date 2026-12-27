@@ -102,6 +102,16 @@ export async function runProfileConsoleQa(input: Phase4QaInput): Promise<Phase4Q
     await edit("set(control('Wake greeting'),'Welcome to the museum.')")
     await edit("set(control('Sleep farewell (verbatim)'),'See you next time.')")
     pass(step)
+    step='profile_mode_wake_tuning'
+    await edit("set(control('Wake tuning mode'),'magic')")
+    await edit("document.querySelector('[aria-label=\"Enable avatar wake tuning\"]').click()")
+    await edit("set(document.querySelector('[aria-label=\"Wake threshold override\"]'),0.24)")
+    await edit("set(control('Wake tuning mode'),'studio')")
+    await edit("document.querySelector('[aria-label=\"Enable avatar wake tuning\"]').click()")
+    await edit("set(document.querySelector('[aria-label=\"Wake threshold override\"]'),0.28)")
+    await edit("set(control('Wake tuning mode'),'conversation')")
+    await wait("return document.querySelector('[aria-label=\"Wake threshold override\"]').value==='0.37'")
+    pass(step)
     step='profile_rig_assignment'
     await edit("click('Appearance')")
     await wait("return control('Model bundle').options.length>1")
@@ -157,6 +167,9 @@ export async function runProfileConsoleQa(input: Phase4QaInput): Promise<Phase4Q
       ||saved.value.draft.avatarCatalog?.avatars.find(a=>a.id===original)?.sleepPhrase!=='Luna goodnight')throw Error('profile_commands_not_isolated')
     if(!profile.wakeTuning?.enabled||profile.wakeTuning.phrase!=='Hello Ren'||profile.wakeTuning.threshold!==0.37
       ||profile.wakeTuning.score!==1.7||profile.wakeTuning.numTrailingBlanks!==2)throw Error('profile_wake_tuning_not_saved')
+    if(!profile.magicWakeTuning?.enabled||profile.magicWakeTuning.phrase!=='魔鏡你好'||profile.magicWakeTuning.threshold!==0.24
+      ||!profile.studioWakeTuning?.enabled||profile.studioWakeTuning.phrase!=='招喚渡鴉使者'||profile.studioWakeTuning.threshold!==0.28)
+      throw Error('profile_mode_wake_tuning_not_saved')
     pass('profile_saved_independent_settings')
     step='profile_save_inflight_edit'
     await edit("click('Persona')")
@@ -197,6 +210,13 @@ export async function runProfileConsoleQa(input: Phase4QaInput): Promise<Phase4Q
     await wait("return document.querySelector('[aria-label=\"Enable avatar wake tuning\"]').checked && document.querySelector('[aria-label=\"Wake threshold override\"]').value==='0.37'")
     await shot('profile-wake-tuning.png','.avatar-wake-tuning')
     pass('profile_wake_tuning_saved_published_loaded')
+    step='profile_mode_wake_tuning_published'
+    for (const [mode, threshold] of [['magic', '0.24'], ['studio', '0.28']]) {
+      await edit(`set(control('Wake tuning mode'),${JSON.stringify(mode)})`)
+      await wait(`return document.querySelector('[aria-label="Enable avatar wake tuning"]').checked && document.querySelector('[aria-label="Wake threshold override"]').value===${JSON.stringify(threshold)}`)
+    }
+    await edit("set(control('Wake tuning mode'),'conversation')")
+    pass(step)
     const wakeEvents=input.runtime.console.getEvents({limit:100,module:'wake',source:'runtime'})
     const wakeReasons=wakeEvents.ok?wakeEvents.value.events.map(e=>e.reason):[]
     if(!wakeReasons.includes('wake_worker_released')||wakeReasons.filter(r=>r==='wake_worker_ready').length<2

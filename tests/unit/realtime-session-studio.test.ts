@@ -3,6 +3,7 @@ import { LIVE_CONFIG } from '../../src/shared/live-config'
 import type { LiveOptions } from '../../src/renderer/realtime/live-session'
 import { describe, expect, it, vi } from 'vitest'
 import { invokeFunctionTool, RunContext, type FunctionTool } from '@openai/agents'
+import { isBackgroundResult } from '@openai/agents/realtime'
 import type { PortraitImageProvider } from '../../src/main/studio/image-provider'
 import { createStudioRuntime } from '../../src/main/studio/studio-runtime'
 import { createRealtimeSession, type CreateRealtimeSessionInput, type RealtimeSessionDependencies } from '../../src/renderer/realtime/realtime-session-adapter'
@@ -378,7 +379,7 @@ describe('Portrait Studio in the Realtime session', () => {
   })
 
   it('gives Magic Mirror only portrait, dismissal, language and sleep tools, preserving the visitor language', async () => {
-    const p = probe(), image = vi.fn(async () => ({ status: 'accepted' as const, code: 'image_consent_pending' }))
+    const p = probe(), image = vi.fn(async () => ({ status: 'accepted' as const, code: 'image_started' }))
     const base = avatar()
     const parsed = parseAvatarSessionSettings({ ...base, experience: { ...base.experience!, defaultMode: 'magic' } })
     expect(parsed?.experience?.defaultMode).toBe('magic')
@@ -391,7 +392,8 @@ describe('Portrait Studio in the Realtime session', () => {
       expect(agent.tools.map(t => t.name).sort()).toEqual(['create_image', 'dismiss_image', 'edit_image', 'return_to_dormant', 'set_reply_language'])
       p.event({ type: 'input_audio_buffer.speech_started', item_id: 'wish' })
       p.event({ type: 'input_audio_buffer.committed', item_id: 'wish' })
-      await call(tool(agent, 'create_image'), { prompt: 'an astronaut', picture: 'portrait', source: 'photo', language: 'en' })
+      const result = await call(tool(agent, 'create_image'), { prompt: 'an astronaut', picture: 'portrait', source: 'photo', language: 'en' })
+      expect(isBackgroundResult(result)).toBe(true)
       expect(image).toHaveBeenCalledWith({ action: 'generate', prompt: 'an astronaut', picture: 'portrait', source: 'photo', language: 'en' }, ID)
     } finally { await handle.close('test_complete') }
   })

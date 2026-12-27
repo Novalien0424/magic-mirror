@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { join } from 'node:path'
 import { STUDIO_DEFAULT_WAKE_PHRASE } from '../../src/shared/portrait-studio-config'
-import { avatarCatalogFor } from '../../src/shared/avatar-profiles'
+import { avatarCatalogFor, type AvatarWakeTuning } from '../../src/shared/avatar-profiles'
 
 import { createConsoleConfigController } from '../../src/main/console-config'
 import {
@@ -118,7 +118,7 @@ interface ControllerOptions {
   readonly getDeveloperMode: () => boolean
   readonly emit: (event: ConfigEvent) => void
   readonly now: () => string
-  readonly validateWakeConfig?: (wake: MirrorConfig['wake']) => boolean | PromiseLike<boolean>
+  readonly validateWakeConfig?: (wake: MirrorConfig['wake'], tuning?: AvatarWakeTuning) => boolean | PromiseLike<boolean>
   readonly mockDraftProbe?: (...args: readonly unknown[]) => DraftProbeResult | PromiseLike<DraftProbeResult>
 }
 
@@ -352,7 +352,7 @@ interface ControllerOverrides extends MemoryHarnessOptions {
   readonly refreshFails?: boolean
   /** Fails only the first N refresh calls (a transient Main refresh failure). */
   readonly refreshFailures?: number
-  readonly validateWakeConfig?: (wake: MirrorConfig['wake']) => boolean | PromiseLike<boolean>
+  readonly validateWakeConfig?: (wake: MirrorConfig['wake'], tuning?: AvatarWakeTuning) => boolean | PromiseLike<boolean>
   readonly mockDraftProbe?: () => DraftProbeResult | PromiseLike<DraftProbeResult>
 }
 
@@ -932,6 +932,37 @@ describe('Phase 0 Task 9B Gate 9B.1 Config + Models controller RED contract', ()
     const active = (await h.service.read()).active
     expect(active.avatarCatalog!.avatars[0]!.magicWakePhrase).toBe('魔鏡你好')
     expect(active.wake.phrase).toBe(h.initialSlots.draft.wake.phrase)
+  })
+
+  it('validates and publishes tuning-only edits independently for Magic Mirror and Studio', async () => {
+    const inspected: { phrase: string; threshold?: number }[] = []
+    const h = makeController({ validateWakeConfig: (wake, tuning) => {
+      inspected.push({ phrase: wake.phrase, threshold: tuning?.threshold })
+      return true
+    } })
+    const catalog = avatarCatalogFor(h.initialSlots.draft)
+    const avatar = catalog.avatars[0]!
+    avatar.voice = 'coral'
+    avatar.magicWakeTuning = { phrase: '魔鏡阿魔鏡', enabled: true, threshold: 0.24 }
+    avatar.studioWakeTuning = { phrase: STUDIO_DEFAULT_WAKE_PHRASE, enabled: true, threshold: 0.28 }
+    const draft = { ...safeDraftInput(h.initialSlots.draft), avatarCatalog: catalog }
+    expect(await h.controller.saveDraft(draft)).toMatchObject({ ok: true })
+    expect(await h.controller.testDraft()).toMatchObject({ ok: true, value: { result: 'mock_passed' } })
+    expect(inspected).toEqual([
+      { phrase: '魔鏡阿魔鏡', threshold: 0.24 },
+      { phrase: STUDIO_DEFAULT_WAKE_PHRASE, threshold: 0.28 },
+    ])
+    expect((await h.controller.publish(diffConfirmation(await readDiff(h.controller, 'publish')))).ok).toBe(true)
+    const active = (await h.service.read()).active.avatarCatalog!.avatars[0]!
+    expect(active.wakeTuning).toBeUndefined()
+    expect(active.magicWakeTuning).toEqual(avatar.magicWakeTuning)
+    expect(active.studioWakeTuning).toEqual(avatar.studioWakeTuning)
+    avatar.magicWakePhrase = '魔鏡你好'
+    avatar.experience!.studio.wakePhrase = '你好畫家'
+    expect(await h.controller.saveDraft(draft)).toMatchObject({ ok: false, fields: expect.arrayContaining([
+      expect.objectContaining({ path: expect.stringMatching(/magicWakeTuning\.phrase$/) }),
+      expect.objectContaining({ path: expect.stringMatching(/studioWakeTuning\.phrase$/) }),
+    ]) })
   })
 
   it('does not let an unchanged unavailable wake package gate unrelated Draft changes', async () => {

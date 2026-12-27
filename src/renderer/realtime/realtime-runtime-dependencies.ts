@@ -254,10 +254,11 @@ export function createRealtimeRuntimeOwnerDependencies(
     })
 
   return {
-    acquireMediaStream: (): PromiseLike<MediaStream> => {
+    acquireMediaStream: async (signal?: AbortSignal): Promise<MediaStream> => {
       const mediaDevices = input.mediaDevices ?? navigator.mediaDevices
-      if (input.audioDevices) return input.audioDevices.inputConstraints().then((audio) => mediaDevices.getUserMedia({ audio, video: false }))
-      return mediaDevices.getUserMedia({ audio: true, video: false })
+      const audio = input.audioDevices ? await input.audioDevices.inputConstraints() : true
+      signal?.throwIfAborted()
+      return mediaDevices.getUserMedia({ audio, video: false })
     },
     createAudioOutput: (bundle): MaybePromise<RealtimeRuntimeAudioOutput> => {
       const output = audioOutputFactory({ voiceEffects: bundle.snapshot.voiceEffects, onDegraded: input.onAudioDegraded })

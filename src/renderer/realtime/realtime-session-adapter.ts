@@ -824,7 +824,8 @@ export function createRealtimeSession(
       if (photo) imagePhotoPending = true
       const image = await imageRequest(request)
       if (photo && image.code !== 'image_consent_pending') imagePhotoPending = false
-      return { outcome: image.status, image }
+      const silent = magic && image.status === 'accepted' && (image.code === 'image_started' || image.code === 'image_revising')
+      return { outcome: image.status, image, ...(silent ? { spoken: true } : {}) }
     }
     const toolHandlers: Record<string, RealtimeToolHandler> = {
       set_reply_language: async args => {

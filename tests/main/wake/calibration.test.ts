@@ -93,8 +93,21 @@ describe('live wake calibration ownership', () => {
     expect(h.controller.isActive()).toBe(false)
     const later = await h.controller.command({ type: 'start', settings })
     expect(later.sessionId).not.toBe(started.sessionId)
-    await h.controller.command({ type: 'stop', sessionId: started.sessionId! })
+    expect(await h.controller.command({ type: 'stop', sessionId: started.sessionId! })).toMatchObject({
+      status: 'failed', reason: 'wake_calibration_expired', sessionId: null, settings: null,
+    })
     expect(h.controller.isActive()).toBe(true)
+    await h.controller.stop(false)
+  })
+  it('keeps the live trial owned when another mode starts calibration', async () => {
+    const h = harness()
+    const originalTrial = await h.controller.command({ type: 'start', settings })
+    expect(await h.controller.command({ type: 'start', settings: { ...settings, phrase: '魔鏡阿魔鏡' } })).toMatchObject({
+      status: 'failed', reason: 'wake_calibration_busy', sessionId: null, settings: null,
+    })
+    expect(await h.controller.command({ type: 'read', sessionId: originalTrial.sessionId! })).toMatchObject({
+      status: 'testing', settings,
+    })
     await h.controller.stop(false)
   })
   it('refuses testing while conversation owns the microphone', async () => {

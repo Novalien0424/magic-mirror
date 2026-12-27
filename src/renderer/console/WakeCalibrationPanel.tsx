@@ -46,7 +46,8 @@ export function WakeCalibrationPanel({ bridge, visible, avatarName, initial, onA
     setSnapshot(value)
     if (value.status === 'testing' && value.input?.recovery?.state !== 'failed') setMessage('')
     if (value.status === 'failed') setMessage(value.reason === 'wake_calibration_requires_sleep'
-      ? 'Put the Mirror to sleep before testing; conversation currently owns the microphone.'
+      ? 'Put the Mirror to sleep before testing so the microphone is available.'
+      : value.reason === 'wake_calibration_busy' ? 'A wake test is still running. Stop it or wait a moment, then try again.'
       : value.reason === 'wake_native_score_unavailable' ? 'Numerical wake scoring is unavailable on this installation. Rebuild the native extension, then restart Magic Mirror.'
       : 'The wake test failed. Check the microphone connection, save any draft edits, then close and restart Magic Mirror.')
   }

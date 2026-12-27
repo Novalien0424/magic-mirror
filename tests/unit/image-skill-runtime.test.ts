@@ -8,70 +8,106 @@ import { defaultExperience } from '../../src/shared/portrait-studio'
 
 const ID = { realtimeSessionId: 'visit-a', sessionGeneration: 1 }
 const ok = (): PortraitImageResult => ({ ok: true, image: Buffer.from('synthetic-png'), mimeType: 'image/png', elapsedMs: 1 })
-function harness(enabled = true, magic = false) {
+function harness(enabled = true, magic = false, useSelectedStill = false) {
   const views: (ImageSkillView | null)[] = [], events: ImageSkillEvent[] = [], reports: string[] = []
   let current: typeof ID | null = ID
   const provider = { generate: vi.fn<PortraitImageProvider['generate']>(async () => ok()), edit: vi.fn<PortraitImageProvider['edit']>(async () => ok()) }
   const capture = vi.fn(async () => ({ bytes: Buffer.from('synthetic-photo'), mimeType: 'image/jpeg' as const }))
+  const selectedStill = vi.fn<(identity: typeof ID) => Promise<SkillImage | null>>(async () => ({
+    bytes: Buffer.from('selected-still'), mimeType: 'image/jpeg',
+  }))
   const studioUsePhoto = vi.fn<(identity: typeof ID, photo: SkillImage) => boolean>(() => true), studioActive = vi.fn(() => false), studioCanUsePhoto = vi.fn(() => true)
   const activity = vi.fn(), quality = vi.fn(async () => 'medium' as const), usable = vi.fn(async () => true)
   const api = { usable: vi.fn(async () => true), edit: vi.fn<PortraitImageProvider['edit']>(async () => ok()) }
-  const runtime = createImageSkillRuntime({ magic: { active: () => magic, provider: api }, provider, usable, quality, enabled: () => enabled, current: () => current, capture,
+  const runtime = createImageSkillRuntime({ magic: { active: () => magic, provider: api, ...(useSelectedStill ? { capture: selectedStill } : {}) }, provider, usable, quality, enabled: () => enabled, current: () => current, capture,
     studioActive, studioCanUsePhoto, studioUsePhoto, dispatch: view => views.push(view), event: event => events.push(event), report: reason => reports.push(reason), activity })
-  return { runtime, api, provider, capture, studioUsePhoto, studioActive, studioCanUsePhoto, activity, quality, usable, views, events, reports,
+  return { runtime, api, provider, capture, selectedStill, studioUsePhoto, studioActive, studioCanUsePhoto, activity, quality, usable, views, events, reports,
     request: (source: 'description' | 'photo' = 'description') => runtime.handle({ action: 'generate', prompt: 'A wizard in a forest', picture: 'portrait', source, language: 'en' }, ID),
     consent: () => events.filter((e): e is Extract<ImageSkillEvent, { event: 'consent' }> => e.event === 'consent').at(-1)!,
     end() { current = null; runtime.syncIdentity(null) } }
 }
 afterEach(() => vi.useRealTimers())
 describe('shared image skill ownership and photo consent', () => {
-  it.each(['FAIREST', 'an astronaut'])('uses only the approved photo for a Magic Mirror wish (%s)', async prompt => {
-    vi.useFakeTimers()
-    const h = harness(true, true)
-    expect(await h.request('description')).toMatchObject({ code: 'image_magic_photo_required' })
+  it.each(['FAIREST', 'an astronaut'])('paints directly from the selected still for a Magic Mirror wish (%s)', async prompt => {
+    const h = harness(true, true, true)
+    let generated!: (result: PortraitImageResult) => void
+    h.api.edit.mockImplementationOnce(() => new Promise(resolve => { generated = resolve }))
+    expect(await h.request('description')).toEqual({ status: 'rejected', code: 'image_magic_photo_required' })
     expect(await h.runtime.handle({ action: 'generate', prompt, picture: 'portrait', source: 'photo', language: 'en' }, ID))
-      .toMatchObject({ code: 'image_consent_pending' })
-    const { ticket } = h.consent()
+      .toEqual({ status: 'accepted', code: 'image_started' })
+    await vi.waitFor(() => expect(h.api.edit).toHaveBeenCalledOnce())
+    expect(h.views).toMatchObject([{ phase: 'painting', magic: true }])
+    expect(h.events).toEqual([])
+    expect(h.selectedStill).toHaveBeenCalledExactlyOnceWith(ID)
     expect(h.capture).not.toHaveBeenCalled()
-    await h.runtime.handle({ action: 'consent_ready', ticket }, ID)
-    await h.runtime.handle({ action: 'photo_reply', ticket, text: 'Use my photo', itemId: 'permit' }, ID)
-    expect(h.api.edit).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(IMAGE_SKILL.countdownMs)
-    expect(h.capture).toHaveBeenCalledOnce()
-    expect(h.api.edit).toHaveBeenCalledOnce()
     const call = h.api.edit.mock.calls[0]![0]
-    expect(call.image).toEqual(Buffer.from('synthetic-photo'))
+    expect(call.image).toEqual(Buffer.from('selected-still'))
     expect(call.prompt).toContain('Preserve their actual face')
     expect(call.prompt).toContain(prompt === 'FAIREST' ? 'golden light' : '"an astronaut"')
-    expect(h.events.at(-1)).toMatchObject({ event: 'ready' })
-    await h.runtime.handle({ action: 'edit', prompt: 'change the lighting', language: 'en' }, ID)
+    generated(ok())
+    await vi.waitFor(() => expect(h.events).toMatchObject([{ event: 'ready' }]))
+    expect(h.views).toMatchObject([{ phase: 'painting', magic: true }, { phase: 'ready', magic: true, imageUrl: expect.any(String) }])
+    expect(await h.runtime.handle({ action: 'edit', prompt: 'change the lighting', language: 'en' }, ID))
+      .toEqual({ status: 'accepted', code: 'image_revising' })
     expect(h.api.edit.mock.calls[1]![0].image).toEqual(Buffer.from('synthetic-png'))
-    expect(h.capture).toHaveBeenCalledOnce()
+    expect(h.selectedStill).toHaveBeenCalledOnce()
+    expect(h.capture).not.toHaveBeenCalled()
     expect(h.provider.edit).not.toHaveBeenCalled()
     expect(h.provider.generate).not.toHaveBeenCalled()
     expect(h.usable).not.toHaveBeenCalled()
     h.end()
   })
-  it('does not request a photo or fall back to Studio without API access', async () => {
+  it('captures a still immediately when configured without a Magic Mirror selector', async () => {
     const h = harness(true, true)
+    expect(await h.request('photo')).toEqual({ status: 'accepted', code: 'image_started' })
+    expect(h.capture).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(h.api.edit).toHaveBeenCalledWith(expect.objectContaining({ image: Buffer.from('synthetic-photo') })))
+    h.end()
+  })
+  it('keeps the avatar visible when the selector has no clear photo', async () => {
+    const h = harness(true, true, true)
+    h.selectedStill.mockResolvedValueOnce(null)
+    expect(await h.request('photo')).toEqual({ status: 'accepted', code: 'image_started' })
+    await vi.waitFor(() => expect(h.events).toMatchObject([{ event: 'line' }]))
+    expect(h.views).toEqual([null])
+    expect(h.capture).not.toHaveBeenCalled()
+    expect(h.api.edit).not.toHaveBeenCalled()
+    expect(h.reports).toContain('image_camera_unavailable')
+    h.end()
+  })
+  it('clears the Magic Mirror painting effect if generation fails', async () => {
+    const h = harness(true, true, true)
+    h.api.edit.mockResolvedValueOnce({ ok: false, code: 'studio_image_unavailable', elapsedMs: 1 })
+    await h.request('photo')
+    await vi.waitFor(() => expect(h.events).toMatchObject([{ event: 'line' }]))
+    expect(h.views).toMatchObject([{ phase: 'painting', magic: true }, null])
+    h.end()
+  })
+  it('does not obtain a still without access to the image service', async () => {
+    const h = harness(true, true, true)
     h.api.usable.mockResolvedValue(false)
     expect(await h.request('photo')).toMatchObject({ code: 'image_auth_required' })
     expect(h.consent()).toBeUndefined()
+    expect(h.selectedStill).not.toHaveBeenCalled()
     expect(h.capture).not.toHaveBeenCalled()
     expect(h.usable).not.toHaveBeenCalled()
   })
-  it.each(['decline', 'switch'])('takes no photo after Magic Mirror cancellation (%s)', async reason => {
-    vi.useFakeTimers()
-    const h = harness(true, true)
+  it.each(['capture', 'generation'] as const)('cancels a Magic Mirror wish during %s', async phase => {
+    const h = harness(true, true, true)
+    let captured: ((photo: SkillImage) => void) | undefined
+    let generated: ((v: PortraitImageResult) => void) | undefined
+    if (phase === 'capture') h.selectedStill.mockImplementationOnce(() => new Promise(resolve => { captured = resolve }))
+    else h.api.edit.mockImplementationOnce(() => new Promise(resolve => { generated = resolve }))
     await h.request('photo')
-    const { ticket } = h.consent()
-    await h.runtime.handle({ action: 'consent_ready', ticket }, ID)
-    await h.runtime.handle({ action: 'photo_reply', ticket, text: reason === 'decline' ? 'cancel' : 'use my photo', itemId: 'reply' }, ID)
-    if (reason === 'switch') h.runtime.close('image_mode_changed')
-    await vi.runAllTimersAsync()
-    expect(h.capture).not.toHaveBeenCalled()
-    expect(h.api.edit).not.toHaveBeenCalled()
+    if (phase === 'capture') expect(captured).toBeDefined()
+    else await vi.waitFor(() => expect(generated).toBeDefined())
+    h.end()
+    captured?.({ bytes: Buffer.from('late'), mimeType: 'image/jpeg' }); generated?.(ok())
+    await vi.waitFor(() => expect(h.reports).toContain(phase === 'capture' ? 'image_capture_stale' : 'image_result_stale'))
     expect(h.views.at(-1)).toBeNull()
+    expect(h.events.some(e => e.event === 'ready')).toBe(false)
+    if (phase === 'capture') expect(h.api.edit).not.toHaveBeenCalled()
+    else expect(h.api.edit.mock.calls[0]![0].signal?.aborted).toBe(true)
   })
   it('denies image effects when disabled but keeps ordinary camera permission and cleanup available', async () => {
     const h = harness(false)
@@ -89,6 +125,7 @@ describe('shared image skill ownership and photo consent', () => {
       await h.runtime.handle({ action: 'camera_permission', language: 'en' }, ID)
       const c = h.consent()
       expect(c.line).toBe(IMAGE_SKILL.cameraConsent.en)
+      expect(h.views.at(-1)).toMatchObject({ phase: 'consent' })
       expect(h.runtime.consumeCameraPermit(ID)).toBe(false)
       await h.runtime.handle({ action: 'consent_ready', ticket: c.ticket }, ID)
       await h.runtime.handle({ action: 'photo_reply', ticket: c.ticket, text: 'use my photo', itemId: 'yes' }, ID)

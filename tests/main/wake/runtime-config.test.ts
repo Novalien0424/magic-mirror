@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { createWakeWorkerPackage, wakeTuningIsActive } from '../../../src/main/wake/runtime-config'
+import { avatarWakeSettings, rebindWakeTuning } from '../../../src/shared/avatar-wake-settings'
+import type { AvatarProfile } from '../../../src/shared/avatar-profiles'
 
 const loaded = {
   ok: true as const,
@@ -44,5 +46,27 @@ describe('wake tuning activation', () => {
       .toEqual({ threshold: 0.45, score: 1, numTrailingBlanks: 1 })
     expect(createWakeWorkerPackage(loaded, { ...wake, tuning: { ...wake.tuning, enabled: false } }).tuning)
       .toEqual({ threshold: 0.45, score: 1, numTrailingBlanks: 1 })
+  })
+
+  it('keeps worker values scoped to the mode even when wake phrases are identical', () => {
+    const phrase = '魔鏡阿魔鏡'
+    const avatar: Pick<AvatarProfile, 'wakePhrase' | 'magicWakePhrase' | 'wakeTuning' | 'magicWakeTuning'> = {
+      wakePhrase: phrase,
+      magicWakePhrase: phrase,
+      wakeTuning: { enabled: true, phrase, threshold: 0.36 },
+      magicWakeTuning: { enabled: true, phrase, threshold: 0.24 },
+    }
+    const worker = (mode: 'conversation' | 'magic' | 'studio') => createWakeWorkerPackage(loaded, {
+      ...avatarWakeSettings(avatar, mode), packageId: loaded.manifest.packageId, modelVersion: loaded.manifest.modelVersion,
+    })
+    expect(worker('conversation').tuning.threshold).toBe(0.36)
+    expect(worker('magic').tuning.threshold).toBe(0.24)
+    expect(worker('studio').tuning).toEqual({ threshold: 0.45, score: 1, numTrailingBlanks: 1 })
+    expect(rebindWakeTuning(avatar.magicWakeTuning, phrase)).toBe(avatar.magicWakeTuning)
+    avatar.magicWakePhrase = '魔鏡你好'
+    avatar.magicWakeTuning = rebindWakeTuning(avatar.magicWakeTuning, avatar.magicWakePhrase)!
+    expect(avatar.magicWakeTuning).toEqual({ enabled: false, phrase: '魔鏡你好', threshold: 0.24 })
+    expect(worker('magic').tuning.threshold).toBe(0.45)
+    expect(worker('conversation').tuning.threshold).toBe(0.36)
   })
 })

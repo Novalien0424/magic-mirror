@@ -9,7 +9,8 @@ vi.mock('../../src/main/environment-credential-source', () => ({ createEnvironme
 const decoder = vi.hoisted(() => ({ empty: false, width: 1920, height: 1080, crops: [] as unknown[], cropEmpty: false }))
 vi.mock('electron', () => ({ nativeImage: { createFromDataURL: () => ({ isEmpty: () => decoder.empty,
   getSize: () => ({ width: decoder.width, height: decoder.height }),
-  crop: (rect: unknown) => { decoder.crops.push(rect); return { isEmpty: () => decoder.cropEmpty, toJPEG: (quality: number) => Buffer.from(`person-${quality}`) } } }) } }))
+  crop: (rect: unknown) => { decoder.crops.push(rect); return { isEmpty: () => decoder.cropEmpty,
+    resize: () => ({ toBitmap: () => Buffer.alloc(80 * 80 * 4, 100) }), toJPEG: (quality: number) => Buffer.from(`person-${quality}`) } } }) } }))
 const identity = { realtimeSessionId: 'synthetic-visit', sessionGeneration: 1 }
 function harness(frame: CameraSnapshot | null, enabled = true, magic = false) {
   const events: ImageSkillEvent[] = [], report = vi.fn(), capture = vi.fn(async () => frame)
@@ -36,15 +37,19 @@ function harness(frame: CameraSnapshot | null, enabled = true, magic = false) {
 const photo = (): CameraSnapshot => ({ width: 1920, height: 1080, dataUrl: 'data:image/jpeg;base64,cGhvdG8=', faceCount: 1 })
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); decoder.empty = false; decoder.width = 1920; decoder.height = 1080; decoder.crops = []; decoder.cropEmpty = false })
 describe('image IPC authorization and portrait acceptance', () => {
-  it('routes an approved Magic Mirror photo to one API edit and exposes only the resulting RAM image URL', async () => {
+  it('routes a single Magic Mirror wish to one API edit and exposes only the resulting RAM image URL', async () => {
     vi.useFakeTimers()
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='
     const fetchEdit = vi.fn(async (_url: string, _opts: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: png }] })))
     vi.stubGlobal('fetch', fetchEdit)
-    const frame = { ...photo(), dataUrl: 'data:image/jpeg;base64,/9j/2Q==' }
+    const frame = { ...photo(), dataUrl: 'data:image/jpeg;base64,/9j/2Q==', faces: [{ x: .4, y: .3, width: .2, height: .3 }] }
     const h = harness(frame, true, true)
-    await h.approve()
-    expect(h.capture).toHaveBeenCalledOnce()
+    expect(await h.request({ action: 'generate', prompt: 'An astronaut', source: 'photo', picture: 'portrait', language: 'en' }))
+      .toMatchObject({ status: 'accepted', code: 'image_started' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.capture).toHaveBeenCalledTimes(2)
+    expect(h.report).toHaveBeenCalledWith('image_best_frame_selected')
+    expect(h.events.some(event => event.event === 'consent')).toBe(false)
     expect(fetchEdit).toHaveBeenCalledOnce()
     const [url, opts] = fetchEdit.mock.calls[0]!
     expect(url).toBe('https://api.openai.com/v1/images/edits')

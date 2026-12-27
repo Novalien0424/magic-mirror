@@ -2,9 +2,9 @@ import { LIVE_CONFIG } from '../shared/live-config'
 import { createHash } from 'node:crypto'
 import { avatarSessionSettings, type AvatarSessionSettings } from '../shared/avatar-prompt'
 import { DEFAULT_AVATAR_SKILLS, imageGenerationEnabled, type AvatarSkills } from '../shared/avatar-skills'
-import { defaultExperience, sessionExperience, type MirrorMode, type StudioSettings } from '../shared/portrait-studio'
-import { studioWakePhrase } from '../shared/portrait-studio-config'
-import { DEFAULT_WAKE_PHRASE, LEGACY_SLEEP_PHRASE } from '../shared/avatar-commands'
+import { defaultExperience, sessionExperience, type MirrorMode } from '../shared/portrait-studio'
+import { LEGACY_SLEEP_PHRASE } from '../shared/avatar-commands'
+import { avatarWakeSettings } from '../shared/avatar-wake-settings'
 import { folderMediaSkill, type FolderMediaEntry } from '../shared/media-folders'
 import { canUseAvatarAction, canUseAvatarResource, type AvatarModel, type WakeRuntimeConfig } from '../shared/avatar-profiles'
 import { readFileSync } from 'node:fs'
@@ -2232,7 +2232,7 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
 
   function getMagicWakePhrase(): string {
     const catalog = publishedConfig?.avatarCatalog
-    return catalog?.avatars.find(avatar => avatar.id === catalog.activeAvatarId)?.magicWakePhrase ?? DEFAULT_WAKE_PHRASE
+    return avatarWakeSettings(catalog?.avatars.find(avatar => avatar.id === catalog.activeAvatarId), 'magic').phrase
   }
 
   async function getPublishedWakeConfigForRuntime(): Promise<Readonly<WakeRuntimeConfig>> {
@@ -2247,27 +2247,13 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
       || typeof modelVersion !== 'string'
       || typeof packageId !== 'string'
     ) throw new Error('wake_config_unavailable')
-    const activeAvatar = readProperty(activeConfig, 'avatarCatalog')
-    const activeAvatarId = readProperty(activeAvatar, 'activeAvatarId')
-    const avatars = readProperty(activeAvatar, 'avatars')
-    const active = Array.isArray(avatars)
-      ? avatars.find((avatar) => readProperty(avatar, 'id') === activeAvatarId)
-      : undefined
-    const tuning = readProperty(active, 'wakeTuning')
-    // Avatar tuning belongs to Chat. The two dedicated modes use package defaults.
-    const mode = options.currentMirrorMode?.()
-    if (mode === 'magic' && imageGenerationEnabled(publishedAvatarSettings)) {
-      return Object.freeze({ phrase: getMagicWakePhrase(), modelVersion, packageId })
-    }
-    if (mode === 'studio' && imageGenerationEnabled(publishedAvatarSettings)) {
-      const studio = readProperty(readProperty(active, 'experience'), 'studio') as Pick<StudioSettings, 'wakePhrase'> | undefined
-      return Object.freeze({ phrase: studioWakePhrase(studio), modelVersion, packageId })
-    }
+    const catalog = activeConfig?.avatarCatalog
+    const avatar = catalog?.avatars.find(candidate => candidate.id === catalog.activeAvatarId)
+    const mode = imageGenerationEnabled(publishedAvatarSettings) ? options.currentMirrorMode?.() ?? 'conversation' : 'conversation'
     return Object.freeze({
-      phrase,
+      ...structuredClone(avatarWakeSettings(avatar, mode, phrase)),
       modelVersion,
       packageId,
-      ...(tuning && typeof tuning === 'object' ? { tuning: structuredClone(tuning) as WakeRuntimeConfig['tuning'] } : {}),
     })
   }
 
@@ -2801,7 +2787,20 @@ export function bootSequence(options: BootOptions = {}): BootRuntime {
       }
 
       lastRealtimeRuntimeOutcomeReason = reason
-      recordRealtimeStartFailure()
+      if (reason === 'start_media_stream_timeout' || reason === 'start_cleanup_failed') {
+        // A timed-out getUserMedia can still deliver a live stream. Keep wake
+        // suspended until the renderer confirms disposal, including late tracks.
+        cancelStartDeadline()
+        pendingRealtimeSessionIdentity = null
+        lastError = { module: 'audio', error_code: reason, time: nowValue(now) }
+        emitMetadata(telemetry, { module: 'audio', event: 'voice_activation_blocked',
+          status: 'degraded', reason, source: 'runtime' })
+        if (sendLifecycle({ type: 'SLEEP_REQUESTED' })) {
+          refreshSnapshot()
+          notifyListeners()
+          dispatchStopForRecovery()
+        } else recordRealtimeStopFailure()
+      } else recordRealtimeStartFailure()
       return emitRealtimeRuntimeResult('start', 'failed', reason)
     }
 

@@ -72,8 +72,10 @@ export function resolveFieldErrors(fields: readonly ConsoleFieldError[], draft: 
     if (avatar && root === 'skills') return { ...field, path: prefix + parts.join('.'), avatarId: avatar.id, section: 'Skills' }
     if (root === 'personaName') parts[0] = 'name'
     if (root === 'wake' && parts[1] === 'phrase') parts.splice(0, 2, 'wakePhrase')
-    if (avatar && ['name', 'personality', 'speakingStyle', 'idleSeconds', 'wakePhrase', 'magicWakePhrase', 'sleepPhrase', 'cloudSearchPhrase', 'wakeTuning', 'modelId', 'voice', 'voiceSpeed', 'voiceEffects'].includes(parts[0]!)) {
+    if (avatar && ['name', 'personality', 'speakingStyle', 'idleSeconds', 'wakePhrase', 'magicWakePhrase', 'sleepPhrase', 'cloudSearchPhrase', 'wakeTuning', 'magicWakeTuning', 'studioWakeTuning', 'modelId', 'voice', 'voiceSpeed', 'voiceEffects'].includes(parts[0]!)) {
       if (parts.join('.') === 'wakeTuning.phrase') parts.splice(0, 2, 'wakePhrase')
+      if (parts.join('.') === 'magicWakeTuning.phrase') parts.splice(0, 2, 'magicWakePhrase')
+      if (parts.join('.') === 'studioWakeTuning.phrase') return { ...field, path: prefix + 'experience.studio.wakePhrase', avatarId: avatar.id, section: 'Interactive Studio' }
       return { ...field, path: prefix + parts.join('.'), avatarId: avatar.id,
         section: root === 'modelId' ? 'Appearance' : root?.startsWith('voice') ? 'Voice' : 'Persona' }
     }

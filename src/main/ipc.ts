@@ -1432,7 +1432,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     report: reason => emit(telemetry, { module: 'avatar', event: 'image_skill', source: 'runtime', status: /failed|unavailable|rejected|expired/.test(reason) ? 'degraded' : 'info', reason }),
     activity: (kind, id) => runtime.noteSceneActivity?.(kind, id),
   })
-  options.mirrorMode?.subscribe(() => imageSkill?.close('image_mode_changed'))
+  options.mirrorMode?.subscribe(() => { imageSkill?.resetPicker(); imageSkill?.close('image_mode_changed') })
   let sceneRuntimeGeneration = 0
   let consoleSceneGeneration = 0
   let sceneOperations: Promise<unknown> = Promise.resolve()

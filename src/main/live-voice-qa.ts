@@ -17,6 +17,11 @@ export function liveVoiceProbe(magic = false, astronaut = false, youtube = false
   return String.raw`
   const live=q.live={peer:null,started:0,closed:0,stage:'greeting',responses:new Set(),usage:new Map(),toolCalls:0,toolOutputs:0,acceptedOutputs:0,
     wrongTools:0,completed:0,portrait:false,consent:false,errors:[],transcripts:{},lastOutput:0,seconds:0,guard:null,aborted:false,firstLiveAt:0};
+  if(${magic}){
+    live.unsubscribeImage=window.magicMirror?.onAvatarControl(c=>{
+      if(c.type==='image_event'&&c.event?.event==='consent'||c.type==='image_view'&&['consent','countdown'].includes(c.view?.phase))live.consent=true;
+    });
+  }
   const youtube=${youtube};
   const room=${room};
   const studio=${JSON.stringify(studio)};
@@ -218,7 +223,7 @@ export function liveVoiceProbe(magic = false, astronaut = false, youtube = false
         miniCalls:q.tools?.filter(t=>t.direction==='call').length??0,
         silenceCues:q.studioCues?.filter(c=>c.kind==='silence'&&q.studioStops.some(s=>s.responseId===c.responseId)).length??0}}:{}),
       asr:q.asr,realtimeErrors:q.errors,phase:qstate.phase,avatarReady:qstate.avatarReady,avatarVisible:qstate.avatarVisible,
-      released:qstate.released,connections:qstate.connections,stops:qstate.stops
+      released:qstate.released,connections:qstate.connections,stops:qstate.stops,greetingCompleted:q.greetingCompleted===true
     }
   };
   live.guard=setTimeout(stopPeers,${studioLimit(studio)});
@@ -231,7 +236,7 @@ interface Metrics {
   toolCalls: number; toolOutputs: number; acceptedOutputs: number; wrongTools: number; errors: string[]; aborted: boolean
   textLength: number; name: boolean; chinese: boolean; character: boolean; english: boolean; quietMs: number
   realtimeTokens: number; asr: number; realtimeErrors: string[]; phase: string; avatarReady: boolean; avatarVisible: boolean
-  released: boolean; connections: number; stops: number
+  released: boolean; connections: number; stops: number; greetingCompleted: boolean
   studio?: { calls: { name: string; stage: string; question: number }[]; view: {
     phase: string; answered: number; questionCount: number; revisionsLeft: number; nameMatches: boolean; fallbackName: boolean
   } | null; viewAt: number; events: string[]; miniCalls: number; silenceCues: number }
@@ -317,7 +322,7 @@ export async function runLiveVoiceQa(input: Phase4QaInput): Promise<Phase4QaResu
       '我想多陪伴家人，也想獨自去遠方旅行，但是假期很有限。',
       '我希望生活裡多一點安靜和自由。',
       '我喜歡，謝謝你，不需要修改了。',
-    ] : youtubeZh ? ['請幫我在 YouTube 上播放十秒倒數計時影片。'] : youtube ? ['Please play a 10 second countdown timer video on YouTube.', ...(room ? ['明天見吧。'] : [])] : astronaut ? ['我想變成一位太空人。', '使用我的照片。'] : magic ? ['魔鏡魔鏡，誰是世界上最美的人？', '取消。'] : ['魔鏡，你叫什麼名字？請用你平常的口吻介紹自己。', '請從現在開始用英文回答我，並用一句英文向我打招呼。'])
+    ] : youtubeZh ? ['請幫我在 YouTube 上播放十秒倒數計時影片。'] : youtube ? ['Please play a 10 second countdown timer video on YouTube.', ...(room ? ['明天見吧。'] : [])] : astronaut ? ['我想變成一位太空人。'] : magic ? ['魔鏡魔鏡，誰是世界上最美的人？'] : ['魔鏡，你叫什麼名字？請用你平常的口吻介紹自己。', '請從現在開始用英文回答我，並用一句英文向我打招呼。'])
     // Two different Mandarin voice profiles and speaking rates overlap on
     // the same virtual microphone, independent of the English requester.
     if (room) speech.push(...await synthesize(['我先走了。'], { language: 'zh-CN', rate: 0.44 }))
@@ -330,12 +335,16 @@ export async function runLiveVoiceQa(input: Phase4QaInput): Promise<Phase4QaResu
     await button('Start Conversation')
     await wait(m => m.started === 1 && m.track && m.phase === 'awake' && m.avatarReady && m.avatarVisible
       && input.runtime.snapshot().lifecycle === 'active' && reasons().includes('live_ready'), 25_000)
-    // The existing application-owned opening cue must finish before the first input.
-    if (!studio) {
-      await wait(m => m.stops > 0 && m.started === 1, 18_000)
-      await delay(600)
-    }
-    report('published_raven_ready;hardware_output_muted=true;live_track=true')
+    // A cleared output buffer also increments stops. Require a matching start
+    // and natural end plus actual avatar movement before any visitor input.
+    let greetingMouth = 0
+    await wait(async m => {
+      const mouth = await consoleEval<number>('const r=await window.magicMirror.getAvatarRuntime();return r.ok?Number(r.value.mouthOpen)||0:0')
+      greetingMouth = Math.max(greetingMouth, mouth)
+      return m.greetingCompleted && m.started === 1 && greetingMouth >= 0.03
+    }, studio ? 40_000 : 18_000)
+    if (!studio) await delay(600)
+    report(`published_raven_ready;hardware_output_muted=true;live_track=true;greeting_completed=true;mouth_peak=${greetingMouth.toFixed(3)}`)
     let characterOk = true
     if (studio) {
       const count = (reason: string) => reasons().filter(r => r === reason).length
@@ -494,28 +503,28 @@ export async function runLiveVoiceQa(input: Phase4QaInput): Promise<Phase4QaResu
       stage = 'live_qa_portrait'
       const baseline = await metrics()
       await evaluate('return window.__ravenQa.speak(0)')
-      const asked = await wait(m => m.portrait && m.consent && m.toolCalls === 1 && m.acceptedOutputs === 1
-        && m.stops > baseline.stops && m.asr > baseline.asr, 30000)
-      if (reasons().some(r => ['image_photo_approved','image_photo_captured'].includes(r))) throw Error('live_qa_unexpected_capture')
-      report(astronaut ? 'astronaut=true;photo_permission_requested=true;calls=1' : 'fairest=true;photo_permission_requested=true;calls=1')
-      stage = astronaut ? 'live_qa_synthetic_portrait' : 'live_qa_cancel'
-      await delay(1800)
-      await evaluate('return window.__ravenQa.speak(1)')
-      if (astronaut) {
-        await wait(async m => {
-          const events = reasons()
-          if (m.asr <= asked.asr || !events.includes('image_photo_approved') || !events.includes('image_photo_captured')
-            || !events.includes('image_photo_ready') || m.stops <= asked.stops) return false
-          return evaluate<boolean>(`const art=document.querySelector('.image-skill[data-phase="ready"] img')
-            return !!art&&art.complete&&art.naturalWidth===1024&&art.naturalHeight===1536&&art.getBoundingClientRect().width>0`)
-        }, 60_000)
-        if (reasons().filter(r => r === 'image_photo_captured').length !== 1) throw Error('live_qa_capture_count')
-        report('synthetic_face=true;approved=true;capture_count=1;rendered=1024x1536')
-      } else {
-        await wait(m => m.asr > asked.asr && m.stops > asked.stops && reasons().includes('image_photo_declined'), 18000)
-        if (reasons().some(r => ['image_photo_approved','image_photo_captured'].includes(r))) throw Error('live_qa_unexpected_capture')
-        report('declined=true;no_photo=true')
-      }
+      const asked = await wait(m => m.portrait && m.toolCalls === 1 && m.acceptedOutputs === 1 && m.asr > baseline.asr, 30000)
+      if (asked.consent) throw Error('live_qa_unexpected_permission')
+      stage = 'live_qa_synthetic_portrait'
+      await wait(async m => {
+        if (m.consent || m.toolCalls !== 1) throw Error('live_qa_unexpected_permission_or_tool')
+        return evaluate<boolean>(`const layer=document.querySelector('.image-skill[data-magic="true"][data-phase="painting"]')
+          return !!layer&&!layer.textContent.trim()&&!!layer.querySelector('.magic-portrait__shimmer')`)
+      }, 6000)
+      report(`${astronaut ? 'astronaut' : 'fairest'}=true;calls=1;shimmer=true;permission=false`)
+      await wait(async m => {
+        const events = reasons()
+        if (m.consent || m.toolCalls !== 1 || events.includes('image_photo_approved')) throw Error('live_qa_unexpected_permission_or_tool')
+        if (!events.includes('image_photo_ready') || m.stops <= baseline.stops) return false
+        return evaluate<boolean>(`const layer=document.querySelector('.image-skill[data-phase="ready"][data-revealed="true"]')
+          const art=layer?.querySelector('img')
+          return !!art&&!layer.textContent.trim()&&art.complete&&art.naturalWidth===1024&&art.naturalHeight===1536
+            &&art.getBoundingClientRect().width>0&&Number(getComputedStyle(art.parentElement).opacity)>.98`)
+      }, 65_000)
+      const events = reasons()
+      if (events.filter(r => r === 'image_photo_captured').length !== 1) throw Error('live_qa_capture_count')
+      if (!events.includes('image_best_frame_selected')) throw Error('live_qa_portrait_selection')
+      report('synthetic_face=true;best_frame=true;capture_count=1;rendered=1024x1536;no_text=true')
     } else {
       stage = 'live_qa_character'
       await evaluate("const q=window.__ravenQa;q.stage='character';q.live.stage='character';q.live.lastOutput=0;q.live.peak=0")
@@ -565,7 +574,7 @@ export async function runLiveVoiceQa(input: Phase4QaInput): Promise<Phase4QaResu
           errors: m.errors, realtimeErrors: m.realtimeErrors, ...(m.studio ? { studio: m.studio } : {}),
           reasons: [...new Set(reasons().filter(r => /^(?:live|realtime|reply_language|tool|image|media|youtube|studio|sleep)_[a-z0-9_]+$/.test(r)))] }) })
       }
-      await evaluate('clearTimeout(window.__ravenQa.live.guard);window.__ravenQa.live.restore?.();window.__ravenQa.live.unsubscribeStudio?.();window.__ravenQa.dispose()').catch(() => {})
+      await evaluate('clearTimeout(window.__ravenQa.live.guard);window.__ravenQa.live.restore?.();window.__ravenQa.live.unsubscribeStudio?.();window.__ravenQa.live.unsubscribeImage?.();window.__ravenQa.dispose()').catch(() => {})
     }
     clearTimeout(emergencyStop)
     input.mirror.webContents.setAudioMuted(mirrorMuted); input.console.webContents.setAudioMuted(consoleMuted)

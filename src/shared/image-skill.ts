@@ -17,7 +17,7 @@ export interface ImageSkillReply { status: ToolOutcome; code: string; next?: str
 export type ImageSkillPhase = 'consent' | 'countdown' | 'capturing' | 'painting' | 'revising' | 'ready' | 'failed'
 export interface ImageSkillView {
   id: string; phase: ImageSkillPhase; language: StudioLanguage; target: 'conversation' | 'studio' | 'camera'; picture: StudioPictureType
-  imageUrl?: string; countdownEndsAt?: number
+  imageUrl?: string; countdownEndsAt?: number; magic?: true
 }
 export type ImageSkillEvent =
   | { event: 'consent'; id: string; ticket: string; line: string }
@@ -47,7 +47,11 @@ export function parseImageSkillReply(v: unknown): ImageSkillReply | null {
     && typeof v.code === 'string' && /^image_[a-z0-9_]{1,70}$/.test(v.code) && (!('next' in v) || text(v.next, 2000)) ? v as unknown as ImageSkillReply : null
 }
 export function parseImageSkillView(v: unknown): ImageSkillView | null {
-  return record(v) && keys(v, ['id', 'phase', 'language', 'target', 'picture', ...('imageUrl' in v ? ['imageUrl'] : []), ...('countdownEndsAt' in v ? ['countdownEndsAt'] : [])])
+  if (!record(v)) return null
+  if ('magic' in v && (v.magic !== true || v.target !== 'conversation' || v.picture !== 'portrait' || 'countdownEndsAt' in v
+    || !['painting', 'revising', 'ready', 'failed'].includes(v.phase as string))) return null
+  const optional = ['imageUrl', 'countdownEndsAt', 'magic'].filter(field => field in v)
+  return keys(v, ['id', 'phase', 'language', 'target', 'picture', ...optional])
     && id(v.id) && ['consent', 'countdown', 'capturing', 'painting', 'revising', 'ready', 'failed'].includes(v.phase as string)
     && language(v.language) && picture(v.picture) && ['conversation', 'studio', 'camera'].includes(v.target as string)
     && (!('imageUrl' in v) || imageSkillUrl(v.imageUrl)) && (!('countdownEndsAt' in v) || typeof v.countdownEndsAt === 'number' && Number.isFinite(v.countdownEndsAt)) ? v as unknown as ImageSkillView : null

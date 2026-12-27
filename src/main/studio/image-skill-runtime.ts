@@ -21,7 +21,11 @@ const consentKey = (text: string) => spokenCommandKey(text.toLowerCase().replace
 
 /** Shared provider, separate conversation workspace. Photos and artwork are RAM-only. */
 export function createImageSkillRuntime(input: {
-  magic?: { active(identity: StudioIdentity): boolean; provider: Pick<PortraitImageProvider, 'edit'> & { usable(): Promise<boolean> } }
+  magic?: {
+    active(identity: StudioIdentity): boolean
+    capture?(identity: StudioIdentity): Promise<SkillImage | null>
+    provider: Pick<PortraitImageProvider, 'edit'> & { usable(): Promise<boolean> }
+  }
   provider: PortraitImageProvider
   usable(): Promise<boolean>
   enabled(identity: StudioIdentity): boolean
@@ -46,6 +50,7 @@ export function createImageSkillRuntime(input: {
   const release = (r: Run) => { if (r.held) { r.held = false; input.activity('finished', r.id) } }
   function publish(r: Run) {
     if (live(r)) input.dispatch({ id: r.id, phase: r.phase, language: r.language, target: r.target, picture: r.picture,
+      ...(r.magic ? { magic: true as const } : {}),
       ...(r.imageId ? { imageUrl: `magic-mirror-media://image-skill/${r.imageId}` } : {}),
       ...(r.countdownEndsAt ? { countdownEndsAt: r.countdownEndsAt } : {}) })
   }
@@ -62,7 +67,9 @@ export function createImageSkillRuntime(input: {
     input.report(reason); release(r)
     r.photoRequested = false
     r.ticket = undefined; clearTimeout(r.timer)
-    r.phase = r.image ? 'ready' : 'failed'; publish(r)
+    r.phase = r.image ? 'ready' : 'failed'
+    if (r.magic && !r.image) input.dispatch(null)
+    else publish(r)
     emit(r, { event: 'line', id: r.id, line: r.magic && speech === 'cameraFailed' ? MAGIC_MIRROR.cameraFailed[r.language] : line(r, speech) })
     if (r.target === 'studio') close('image_studio_photo_failed')
   }
@@ -96,8 +103,7 @@ export function createImageSkillRuntime(input: {
       emit(r, { event: 'line', id: r.id, line: line(r, 'cancelled') }); close('image_consent_expired')
     }, IMAGE_SKILL.consentTimeoutMs)
     emit(r, { event: 'consent', id: r.id, ticket: r.ticket,
-      line: repeated ? line(r, 'unclear') : r.magic ? MAGIC_MIRROR.consent[r.language]
-        : r.target === 'camera' ? IMAGE_SKILL.cameraConsent[r.language] : line(r, 'consent') })
+      line: repeated ? line(r, 'unclear') : r.target === 'camera' ? IMAGE_SKILL.cameraConsent[r.language] : line(r, 'consent') })
   }
   async function capture(r: Run) {
     if (!live(r)) return
@@ -107,8 +113,10 @@ export function createImageSkillRuntime(input: {
       input.event({ event: 'camera_approved', id: r.id }, r.identity)
       return
     }
-    r.phase = 'capturing'; r.countdownEndsAt = undefined; publish(r)
-    const photo = await input.capture().catch(() => null)
+    r.phase = 'capturing'; r.countdownEndsAt = undefined
+    if (!r.magic) publish(r)
+    const photo = await (r.magic && input.magic?.capture
+      ? input.magic.capture(r.identity) : input.capture()).catch(() => null)
     if (!live(r)) { input.report('image_capture_stale'); return }
     if (!photo) { fail(r, 'image_camera_unavailable', 'cameraFailed'); return }
     input.report('image_photo_captured')
@@ -153,7 +161,7 @@ export function createImageSkillRuntime(input: {
       const r = run
       if (!r?.image || !live(r) || r.target !== 'conversation' || input.studioActive()) return reply('rejected', 'image_not_available')
       r.prompt = request.prompt; r.language = request.language
-      void paint(r); return reply('accepted', 'image_revising', line(r, 'revising'))
+      void paint(r); return reply('accepted', 'image_revising', r.magic ? undefined : line(r, 'revising'))
     }
     const magic = input.magic?.active(identity) ?? false
     if (magic && (request.action !== 'generate' || request.source !== 'photo' || request.picture !== 'portrait')) {
@@ -166,7 +174,8 @@ export function createImageSkillRuntime(input: {
       picture: request.action === 'generate' ? request.picture : 'portrait', prompt: request.action === 'generate' ? request.prompt : '', quality: 'medium',
       phase: 'painting', abort: new AbortController(), consentReady: false, unclear: 0, replies: new Set(), held: false,
       photoRequested: request.action !== 'generate' || request.source === 'photo' }
-    run = r; hold(r); publish(r)
+    run = r; hold(r)
+    if (!magic) publish(r)
     // Reserve ownership before asynchronous config/auth work; cancellation cannot resurrect it.
     const quality = await input.quality().catch(() => null)
     if (!live(r)) return reply('ignored', 'image_start_stale')
@@ -177,6 +186,7 @@ export function createImageSkillRuntime(input: {
       if (!available) { fail(r, 'image_auth_required', 'failed'); return reply('failed', 'image_auth_required') }
     }
     r.quality = quality
+    if (magic) { void capture(r); return reply('accepted', 'image_started') }
     if (request.action !== 'generate' || request.source === 'photo') { askConsent(r); return reply('accepted', 'image_consent_pending') }
     void paint(r); return reply('accepted', 'image_started', line(r, 'started'))
   }

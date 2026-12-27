@@ -187,6 +187,82 @@ body * { cursor: none !important; }
 .image-skill__status button { pointer-events: auto; border: 1px solid #aa8e5b; border-radius: 100px; background: #29202e; color: inherit; padding: 10px 26px; font: inherit; font-size: .7em; cursor: pointer; }
 .image-skill__status button:focus-visible { outline: 3px solid #f2c575; outline-offset: 5px; }
 .image-skill[data-phase="revising"] .image-skill__art { opacity: .6; }
+
+/* The mirror stays live until the complete portrait can be shown. */
+.image-skill[data-magic="true"] { overflow: hidden; isolation: isolate; }
+.mirror-presentation:has(> .image-skill[data-magic="true"]) > .mirror-working { display: none; }
+.image-skill[data-magic="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  opacity: 0;
+  background:
+    radial-gradient(ellipse at 50% 38%, #503c33 0%, #161220 49%, #060509 82%),
+    #060509;
+  transition: opacity 900ms ease;
+}
+.image-skill[data-magic="true"][data-revealed="true"]::before { opacity: 1; }
+.image-skill[data-magic="true"] .image-skill__art {
+  inset: 0;
+  margin: auto;
+  width: min(91vw, 60vh);
+  height: min(136.5vw, 90vh);
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid #d4b27c9c;
+  border-radius: 3px;
+  background: #0d0b11;
+  box-shadow: 0 0 0 4px #d4b27c22, 0 0 7vh #ecbd7428, 0 3vh 8vh #000a;
+  opacity: 0;
+  transform: scale(.985);
+  transition: opacity 1100ms ease, transform 1400ms cubic-bezier(.22, 1, .36, 1);
+}
+.image-skill[data-magic="true"][data-revealed="true"] .image-skill__art { opacity: 1; transform: scale(1); }
+.image-skill[data-magic="true"][data-phase="revising"][data-revealed="true"] .image-skill__art { opacity: .72; }
+.image-skill[data-magic="true"] .image-skill__art img { min-width: 0; border-radius: 0; }
+.magic-portrait__shimmer {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 38% 48% at 0% 65%, #efc78f28, transparent 86%),
+    radial-gradient(ellipse 42% 47% at 100% 29%, #c0a3ff31, transparent 82%);
+  opacity: .6;
+  animation: magic-portrait-breathe 4.8s ease-in-out infinite;
+}
+.magic-portrait__shimmer::before,
+.magic-portrait__shimmer::after {
+  content: "";
+  position: absolute;
+  top: 13%;
+  bottom: 15%;
+  width: 27%;
+  background:
+    radial-gradient(circle at 29% 16%, #ffe4afbd 0 1px, transparent 6px),
+    radial-gradient(circle at 61% 29%, #d9beffa0 0 1px, transparent 4px),
+    radial-gradient(circle at 21% 42%, #f8cc8d99 0 1px, transparent 5px),
+    radial-gradient(circle at 73% 60%, #ffeac5ae 0 1.5px, transparent 7px),
+    radial-gradient(circle at 35% 83%, #ddb7f39c 0 1px, transparent 5px);
+  animation: magic-portrait-drift 6.4s ease-in-out infinite;
+}
+.magic-portrait__shimmer::before { left: 0; }
+.magic-portrait__shimmer::after { right: 0; animation-delay: -3.2s; }
+@keyframes magic-portrait-breathe {
+  0%, 100% { opacity: .5; }
+  50% { opacity: .9; }
+}
+@keyframes magic-portrait-drift {
+  0%, 100% { opacity: .2; transform: translateY(1.2vh); }
+  50% { opacity: .8; transform: translateY(-1.2vh); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .image-skill[data-magic="true"]::before,
+  .image-skill[data-magic="true"] .image-skill__art { transition: none; }
+  .magic-portrait__shimmer,
+  .magic-portrait__shimmer::before,
+  .magic-portrait__shimmer::after { animation: none; }
+}
+
 .portrait-studio {
   --ps-ink: #e4def3; --ps-dim: #8f87a6; --ps-lilac: #d8d1ec; --ps-violet: #a68bd0; --ps-gold: #d8b46a;
   --ps-brush: "Kaiti TC", "BiauKai", "STKaiti", "Songti TC", serif;
@@ -284,7 +360,7 @@ body * { cursor: none !important; }
 /* The studio is an authored mirror performance: like the reflective wake/sleep
    performance (ruling 2026-10-17) it keeps its motion when Reduce Motion is on. */
 
-.developer-preview { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
+.developer-preview { position: fixed; inset: 0; z-index: 45; pointer-events: none; }
 .developer-preview[data-ready="true"] { background: #000; }
 .developer-preview canvas { width: 100%; height: 100%; object-fit: contain; }
 .developer-preview [role="status"] {

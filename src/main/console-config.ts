@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { avatarCatalogFor, projectActiveAvatar, type AvatarWakeTuning } from '../shared/avatar-profiles'
-import { studioWakePhrase } from '../shared/portrait-studio-config'
-import { DEFAULT_WAKE_PHRASE } from '../shared/avatar-commands'
+import { avatarWakeSettings } from '../shared/avatar-wake-settings'
 import { avatarCatalogSchema } from './avatar/avatar-config'
 import { sceneActionSchema } from './scenes/scene-config'
 import type { ZodIssue } from 'zod'
@@ -779,23 +778,16 @@ export function createConsoleConfigController(
     const draft = avatarCatalogFor(slots.draft)
     const packageChanged = slots.active.wake.packageId !== slots.draft.wake.packageId
       || slots.active.wake.modelVersion !== slots.draft.wake.modelVersion
-    const configs = draft.avatars.filter(avatar => packageChanged
-      || !current.avatars.some(old => old.id === avatar.id
-        && old.wakePhrase === avatar.wakePhrase
-        && JSON.stringify(old.wakeTuning) === JSON.stringify(avatar.wakeTuning)))
-      .map(avatar => ({
-        wake: { ...slots.draft.wake, phrase: avatar.wakePhrase ?? slots.draft.wake.phrase },
-        tuning: avatar.wakeTuning,
-      }))
+    const configs: { wake: MirrorConfig['wake']; tuning?: AvatarWakeTuning }[] = []
     for (const avatar of draft.avatars) {
       const old = current.avatars.find(candidate => candidate.id === avatar.id)
-      const phrase = avatar.magicWakePhrase ?? DEFAULT_WAKE_PHRASE
-      if (packageChanged || phrase !== (old?.magicWakePhrase ?? DEFAULT_WAKE_PHRASE)) {
-        configs.push({ wake: { ...slots.draft.wake, phrase }, tuning: undefined })
-      }
-      const studio = avatar.experience?.studio
-      if (packageChanged || studioWakePhrase(studio) !== studioWakePhrase(old?.experience?.studio)) {
-        configs.push({ wake: { ...slots.draft.wake, phrase: studioWakePhrase(studio) }, tuning: undefined })
+      for (const mode of ['conversation', 'magic', 'studio'] as const) {
+        const settings = avatarWakeSettings(avatar, mode, slots.draft.wake.phrase)
+        const previous = avatarWakeSettings(old, mode, slots.active.wake.phrase)
+        if (packageChanged || !old || settings.phrase !== previous.phrase
+          || JSON.stringify(settings.tuning) !== JSON.stringify(previous.tuning)) {
+          configs.push({ wake: { ...slots.draft.wake, phrase: settings.phrase }, tuning: settings.tuning })
+        }
       }
     }
     if (wakeConfigChanged(slots)) configs.push({ wake: { ...slots.draft.wake }, tuning: undefined })

@@ -10,6 +10,18 @@ import Darwin
 setvbuf(stdout, nil, _IOLBF, 0)
 let parentPID = getppid()
 
+// Vision can extend a face beyond the picture. Clip before converting to
+// top-left coordinates so one partial face cannot invalidate the whole frame.
+func normalizedFaceBox(_ bounds: CGRect) -> [String: Double]? {
+    guard bounds.origin.x.isFinite, bounds.origin.y.isFinite,
+          bounds.size.width.isFinite, bounds.size.height.isFinite,
+          bounds.size.width > 0, bounds.size.height > 0 else { return nil }
+    let box = bounds.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+    guard !box.isNull, box.width > 0, box.height > 0 else { return nil }
+    return ["x": Double(box.minX), "y": Double(max(0, 1 - box.maxY)),
+            "width": Double(box.width), "height": Double(box.height)]
+}
+
 // Highest advertised pixel count within the snapshot limit first (owner 11-15:
 // the best the camera offers, no fixed size required); then the supported rate
 // endpoint nearest 5 FPS. Prefer native NV12 only after resolution and rate agree.
@@ -469,12 +481,7 @@ final class CameraTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                     // edge is clipped to it; Main reads an edge-touching box as a partial face.
                     snapshot["faces"] = (faces.results ?? []).filter { $0.confidence >= 0.65 }
                         .sorted { $0.boundingBox.width * $0.boundingBox.height > $1.boundingBox.width * $1.boundingBox.height }
-                        .prefix(16).compactMap { face -> [String: Double]? in
-                            let box = face.boundingBox.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-                            guard !box.isNull, box.width > 0, box.height > 0 else { return nil }
-                            return ["x": Double(box.minX), "y": Double(1 - box.maxY),
-                                    "width": Double(box.width), "height": Double(box.height)]
-                        }
+                        .prefix(16).compactMap { normalizedFaceBox($0.boundingBox) }
                 }
                 guard let message = try? JSONSerialization.data(withJSONObject: snapshot, options: [.withoutEscapingSlashes]),
                     let line = String(data: message, encoding: .utf8) else {
@@ -504,12 +511,7 @@ final class CameraTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             do {
                 try VNImageRequestHandler(cvPixelBuffer: analysisPixels, orientation: .up).perform([request])
                 let boxes: [[String: Double]] = (request.results ?? [])
-                    .filter { $0.confidence >= 0.65 }.prefix(16).map { face in
-                        let box = face.boundingBox
-                        // Vision uses bottom-left origin. Main receives normalized top-left boxes.
-                        return ["x": Double(box.minX), "y": Double(1 - box.maxY),
-                                "width": Double(box.width), "height": Double(box.height)]
-                    }
+                    .filter { $0.confidence >= 0.65 }.prefix(16).compactMap { normalizedFaceBox($0.boundingBox) }
                 self.queue.async {
                     self.detectionPending = false
                     guard !self.stopping, generation == self.captureGeneration else { return }

@@ -5,6 +5,24 @@ import { describe, expect, it } from 'vitest'
 const source = readFileSync(new URL('../../deploy/macos/camera-tracker.swift', import.meta.url), 'utf8')
 
 describe.skipIf(process.platform !== 'darwin')('native camera source freshness', () => {
+  it('clips partial faces for both tracking and stills without dropping valid neighbors', () => {
+    expect(source.split('compactMap { normalizedFaceBox($0.boundingBox) }')).toHaveLength(3)
+    const helper = source.slice(source.indexOf('func normalizedFaceBox'), source.indexOf('// Highest advertised'))
+    const result = spawnSync('xcrun', ['swift', '-e', `
+import CoreGraphics
+${helper}
+let cases: [CGRect] = [CGRect(x: -0.25, y: 0.75, width: 0.5, height: 0.5),
+             CGRect(x: 0.75, y: -0.25, width: 0.5, height: 0.5),
+             CGRect(x: 0.25, y: 0.5, width: 0.25, height: 0.25),
+             CGRect(x: 2, y: 0, width: 0.5, height: 0.5),
+             CGRect(x: 0, y: 0, width: -1, height: 1), .null, .zero]
+let boxes = cases.compactMap(normalizedFaceBox)
+precondition(boxes == [["x":0,"y":0,"width":0.25,"height":0.25],
+                       ["x":0.75,"y":0.75,"width":0.25,"height":0.25],
+                       ["x":0.25,"y":0.25,"width":0.25,"height":0.25]])
+`], { encoding: 'utf8' })
+    expect(result.status, result.stderr).toBe(0)
+  })
   it('rejects repeated, backwards and invalid source times in production and QA before counting a frame', () => {
     const callback = source.slice(source.indexOf('func captureOutput(_ output: AVCaptureOutput, didOutput'))
     const start = callback.indexOf('let sourceTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)')
@@ -83,7 +101,6 @@ precondition(cameraFrameDimensionsMatch(1280, 720, 1280, 720, 1280, 720))
     expect(source).not.toContain('productionCameraDimensions')
     // The still reports where each clear face is, clipped to the picture (owner 11-15: several people allowed).
     expect(source).toContain('snapshot["faces"] = (faces.results ?? []).filter { $0.confidence >= 0.65 }')
-    expect(source).toContain('face.boundingBox.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))')
     const sizing = source.slice(source.indexOf('let reduced = preview'), source.indexOf('guard let jpeg = imageContext.jpegRepresentation'))
     expect(sizing).toContain(' : source')
     const preview = spawnSync('xcrun', ['swift', '-e', `

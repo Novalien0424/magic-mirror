@@ -169,8 +169,10 @@ export function subscribeMirrorRealtimeRuntime(
   >,
   owner: MirrorRealtimeRuntimeOwner,
   beforeInterrupt?: () => void,
+  onMicrophoneTimeout?: () => void,
 ): () => void {
   let disposed = false
+  let credentialEpoch = 0
   let commandUnsubscribe: (() => void) | undefined
   let interruptUnsubscribe: (() => void) | undefined
 
@@ -188,6 +190,7 @@ export function subscribeMirrorRealtimeRuntime(
     invoke: () => Promise<RealtimeRuntimeOutcome>,
     failureReason: string,
     reportAfterDispose = false,
+    isCurrent = () => true,
   ): void => {
     if (disposed && !reportAfterDispose) return
 
@@ -195,18 +198,22 @@ export function subscribeMirrorRealtimeRuntime(
     try {
       result = invoke()
     } catch {
-      if (!disposed || reportAfterDispose) reportFailure(operation, failureReason)
+      if ((!disposed || reportAfterDispose) && isCurrent()) reportFailure(operation, failureReason)
       return
     }
 
     void Promise.resolve(result).then(
       (outcome) => {
-        if (!disposed || reportAfterDispose) {
-          report(boundedRuntimeOutcome(outcome, operation, failureReason))
+        if ((!disposed || reportAfterDispose) && isCurrent()) {
+          const value = boundedRuntimeOutcome(outcome, operation, failureReason)
+          report(value)
+          if (value.operation === 'start' && value.reason === 'start_media_stream_timeout') {
+            try { onMicrophoneTimeout?.() } catch { /* presentation cannot block ownership reports */ }
+          }
         }
       },
       () => {
-        if (!disposed || reportAfterDispose) reportFailure(operation, failureReason)
+        if ((!disposed || reportAfterDispose) && isCurrent()) reportFailure(operation, failureReason)
       },
     )
   }
@@ -216,6 +223,8 @@ export function subscribeMirrorRealtimeRuntime(
     failureReason: 'start_failed' | 'rollover_failed',
   ): void => {
     if (disposed) return
+    const epoch = credentialEpoch
+    const isCurrent = () => epoch === credentialEpoch
 
     let request: Promise<TransientRealtimeSecretResult>
     try {
@@ -227,7 +236,7 @@ export function subscribeMirrorRealtimeRuntime(
 
     void Promise.resolve(request).then(
       (result) => {
-        if (disposed) return
+        if (disposed || !isCurrent()) return
 
         try {
           if (result.status === 'rejected') {
@@ -243,13 +252,15 @@ export function subscribeMirrorRealtimeRuntime(
             operation,
             () => owner[operation](result.value),
             failureReason,
+            false,
+            isCurrent,
           )
         } catch {
-          if (!disposed) reportFailure(operation, 'credential_request_failed')
+          if (!disposed && isCurrent()) reportFailure(operation, 'credential_request_failed')
         }
       },
       () => {
-        if (!disposed) reportFailure(operation, 'credential_request_failed')
+        if (!disposed && isCurrent()) reportFailure(operation, 'credential_request_failed')
       },
     )
   }
@@ -265,6 +276,7 @@ export function subscribeMirrorRealtimeRuntime(
         invokeWithCredential('rollover', 'rollover_failed')
         return
       case 'stop':
+        credentialEpoch++
         invokeOwner('stop', () => owner.stop('stop'), 'stop_failed')
         return
     }
@@ -877,6 +889,7 @@ function AvatarApp({ interruptComposition }: AppProps = {}): React.JSX.Element {
     return () => { disposed = true }
   }, [publishedVersion])
   const [bridgeMissing, setBridgeMissing] = useState(false)
+  const [microphoneTimeout, setMicrophoneTimeout] = useState(false)
   const [conversationState, setConversationState] = useState<AvatarConversationState>('listening')
   const [toolWorking, setToolWorking] = useState(false)
   const [avatarSpeechActive, setAvatarSpeechActive] = useState(false)
@@ -972,6 +985,9 @@ function AvatarApp({ interruptComposition }: AppProps = {}): React.JSX.Element {
     }
   }, [])
   const view = projectMirrorSnapshot(snapshot)
+  useEffect(() => {
+    if (view.state !== 'activating' && view.state !== 'suspending' && view.state !== 'maintenance') setMicrophoneTimeout(false)
+  }, [view.state])
   useEffect(() => {
     if (view.state !== 'active') setDeveloperSession(null)
   }, [view.state])
@@ -1125,6 +1141,7 @@ function AvatarApp({ interruptComposition }: AppProps = {}): React.JSX.Element {
           coordinator.handleActivity('interrupted')
           avatarMediaControllerRef.current?.handleActivity('interrupted')
         },
+        () => setMicrophoneTimeout(true),
       )
       return () => {
         unsubscribe()
@@ -1399,6 +1416,7 @@ function AvatarApp({ interruptComposition }: AppProps = {}): React.JSX.Element {
   }
 
   if (view.state === 'offlineLoop') return <OfflineLoopScreen />
+  const microphoneNotice = microphoneTimeout ? '魔鏡的麥克風暫時無法使用，請稍候。' : undefined
 
   // The studio appears after the wake entrance, never over the entering ritual.
   const studioShown = view.state === 'active' && presentationPhase === 'awake'
@@ -1475,6 +1493,7 @@ function AvatarApp({ interruptComposition }: AppProps = {}): React.JSX.Element {
           aria-hidden="true"
           ref={attachSceneVisual}
         />
+        {microphoneNotice && <div className="scene-conversation" role="status" lang="zh-Hant">{microphoneNotice}</div>}
         {coverVisual && !mediaSkillState.active && view.state === 'active' && <div className="scene-conversation" role="status" lang="zh-Hant">
           <span aria-hidden="true">{avatarSpeechActive ? '◉' : '◇'}</span>{avatarSpeechActive ? '渡鴉正在說話' : '渡鴉在聽'}
         </div>}
@@ -1497,7 +1516,7 @@ function AvatarApp({ interruptComposition }: AppProps = {}): React.JSX.Element {
   return (
     <div className={view.className} data-state={view.state}>
       <p className="screen__title">{view.title}</p>
-      <p className="screen__detail">{view.detail}</p>
+      <p className="screen__detail" role={microphoneNotice ? 'status' : undefined}>{microphoneNotice ?? view.detail}</p>
     </div>
   )
 }
