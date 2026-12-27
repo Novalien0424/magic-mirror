@@ -9,7 +9,7 @@ const suites = [
   'unit/avatar-prompt', 'unit/realtime-session-adapter', 'unit/realtime-session-start-bridge', 'unit/realtime-tools',
   'unit/boot-runtime', 'unit/realtime-runtime-owner', 'unit/realtime-runtime-dependencies',
   'unit/mirror-projection', 'unit/wake-tuning-ui', 'main/wake/runtime-config', 'main/wake/calibration',
-  'unit/live-voice-qa', 'unit/raven-conversation-probe', 'unit/airfoil-route', 'unit/shared-music-output',
+  'unit/live-session-broker', 'unit/live-chat-work', 'unit/live-visual-context', 'unit/live-voice-qa', 'unit/raven-conversation-probe', 'unit/airfoil-route', 'unit/shared-music-output',
   'unit/mirror-tv-control', 'unit/jabra-voice-level', 'unit/speaker-levels', 'unit/audio-devices', 'unit/operator-loop',
   'main/wake/capture', 'main/wake/supervisor', 'main/wake/worker', 'unit/microphone-recovery', 'unit/live-session',
   'unit/live-delegation', 'unit/music-loop', 'unit/memory-ipc',

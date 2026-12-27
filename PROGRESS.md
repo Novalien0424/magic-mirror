@@ -2,6 +2,7 @@
 
 ## Current delivery
 
+See the [conversation checks](docs/testing/live-turns-2026-12-27.md) for Live turn taking and visual recall.
 The direct photo and camera paths and Studio shutdown fix are in `832f602`.
 The earlier voice-level fix is in `9668a7d` and the wish flow is in `732ead2`.
 The canonical Mac checkout is `/Users/novalien0424/magic-mirror` on
@@ -28,28 +29,32 @@ and [previous handoff](docs/archive/progress-before-wish-flow-2026-12-27.md).
 - In an active Magic visit, 進入工程模式 shows framing above the portrait.
   退出工程模式 returns to the artwork. Ending a visit clears the preview.
   The production preview has no save function.
-- `npm run test:review` now runs 43 focused suites. Profiles and both
+- Raven gets shorter voice instructions and the tools for the current mode.
+  Mirror Chat can recall a completed visual answer without another capture.
+  A whole picture-stop command cancels pending art. Other conversation
+  cannot start a replacement while the picture is being made. Studio
+  accepts an early reply once a regular question is audible.
+- `npm run test:review` now runs 46 focused suites. Profiles and both
   operator loops passed on the Mac. Automatic device routing through Airfoil
   was present during loop playback. No synchronization settings changed.
 
 ## QA and runtime
 
-Both typechecks, 1,159 focused tests and 3,356 full-suite tests passed.
-The full run included native replay and Electron smoke and skipped ten opt-in tests.
-Three Chromium mic openings verified unmuted Jabra call output at 79.91%.
-The Live camera and portrait checks each passed with one request and one
-capture. The Studio test found a connection race during Disconnect.
-After the fix a fresh visit attached two successive references, accepted
-the next answer and closed cleanly. The direct video test ran to completion
-from one Mandarin request. Magic Mirror displayed a text-free portrait from
-one wish. Earlier checks covered the classic question, bilingual dialogue,
-Studio silence and spoken Engineer entry and exit.
-The new wake checks require a complete opening and visible mouth movement.
+Both typechecks, 1,199 focused tests and 3,373 full-suite tests passed.
+The full run included native wake replay and Electron smoke, with ten skips.
+Eight real-service scenarios passed their application checks with synthetic
+input. The calibration comparison kept production turn taking on medium.
+The camera follow-up recalled both colors after one capture. Studio
+preserved the question through two photo attachments and recorded an
+early answer once. Overlapping voices left the original video selection
+intact. The [report](docs/testing/live-turns-2026-12-27.md) includes the
+initial camera, Studio and output restoration failures.
 
-At 17:38 Taipei the production app and isolated QA jobs were unloaded.
-The TV went to standby after STOP. The build fingerprint, four native helper
-signatures and LaunchAgent plist matched. Airfoil retained four connected
-outputs and the calibrated Jabra, A1 and Edifier levels were restored.
+At 18:24 Taipei the production app and isolated QA jobs were unloaded.
+The build fingerprint, four native helper signatures and installed
+LaunchAgent plist matched. Airfoil retained four connected outputs and
+the calibrated Jabra, A1 and Edifier levels were restored. Earlier field
+checks covered physical mic openings, TV standby and Engineer entry and exit.
 The temporary personal fixture test saved zero photos and its writer was
 removed. No manual session is pending.
 

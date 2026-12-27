@@ -76,7 +76,7 @@ if (studioPhoto) args.splice(args.indexOf('--studio-photo'), 1)
 const selected = args[0] === '--scenario' && args.length === 2 ? args[1] : ''
 if (nativeCameraJourney && (!['camera', 'image_skill', 'portrait_studio'].includes(selected) || keepTranscript)) throw Error('raven_qa_native_camera_journey_invalid')
 if (portraitFixtureBytes && (!['image_skill', 'portrait_studio'].includes(selected) || keepTranscript)) throw Error('raven_qa_portrait_fixture_journey_invalid')
-const liveVoice = ['live_voice', 'live_camera', 'live_magic', 'live_chat_photo', 'live_studio_photo', 'live_engineer', 'live_astronaut', 'live_youtube', 'live_youtube_zh', 'live_youtube_room', 'live_studio_silent', 'live_studio'].includes(selected)
+const liveVoice = ['live_voice', 'live_natural', 'live_natural_patient', 'live_camera', 'live_magic', 'live_chat_photo', 'live_studio_photo', 'live_engineer', 'live_astronaut', 'live_youtube', 'live_youtube_zh', 'live_youtube_room', 'live_studio_silent', 'live_studio'].includes(selected)
 if (liveVoice && (!launchAgent || physical || nativeCameraJourney || portraitFixtureBytes || personaVariant !== 'published'
   || effort !== null || variant !== null || promptVariant !== 'trimmed')) throw Error('raven_qa_live_voice_requires_isolated_published_avatar')
 const conversationScenario = RAVEN_CONVERSATION_SCENARIOS.some(s => s.id === selected)
@@ -88,7 +88,7 @@ if ((cameraCaseIndex >= 0 || cameraCheckIndex >= 0) && selected !== 'camera_avai
 const mediaBgm = selected === 'media_bgm'
 const nativeCamera = ['camera_native', 'camera_delivery', 'camera_availability'].includes(selected)
 const reviewUi = ['review_ui', 'memory_calendar', 'camera_native', 'camera_delivery', 'camera_availability'].includes(selected)
-if (args.length !== 0 && (!selected || ![...RAVEN_CONVERSATION_SCENARIOS.map(s => s.id), 'review_ui', 'memory_calendar', 'live_voice', 'live_camera', 'live_magic', 'live_chat_photo', 'live_studio_photo', 'live_engineer', 'live_astronaut', 'live_youtube', 'live_youtube_zh', 'live_youtube_room', 'live_studio_silent', 'live_studio', 'media_bgm', 'media_stop', 'portrait_studio', 'image_skill', 'additional_capabilities', 'camera', 'camera_native', 'camera_delivery', 'camera_availability', 'judge_calibration', 'memory_intent_calibration', 'wake_diagnostic', 'wake_media', 'wake_media_routes', 'wake_media_mac', 'wake_soak', 'wake_soak_mac', 'wake_replay', 'wake_capture', 'wake_control', 'wake_aec', 'wake_aec_alignment', 'wake_aec_alignment_native', 'wake_browser', 'wake_levels', 'wake_levels_asr'].includes(selected))) throw Error('raven_qa_scenario_invalid')
+if (args.length !== 0 && (!selected || ![...RAVEN_CONVERSATION_SCENARIOS.map(s => s.id), 'review_ui', 'memory_calendar', 'live_voice', 'live_natural', 'live_natural_patient', 'live_camera', 'live_magic', 'live_chat_photo', 'live_studio_photo', 'live_engineer', 'live_astronaut', 'live_youtube', 'live_youtube_zh', 'live_youtube_room', 'live_studio_silent', 'live_studio', 'media_bgm', 'media_stop', 'portrait_studio', 'image_skill', 'additional_capabilities', 'camera', 'camera_native', 'camera_delivery', 'camera_availability', 'judge_calibration', 'memory_intent_calibration', 'wake_diagnostic', 'wake_media', 'wake_media_routes', 'wake_media_mac', 'wake_soak', 'wake_soak_mac', 'wake_replay', 'wake_capture', 'wake_control', 'wake_aec', 'wake_aec_alignment', 'wake_aec_alignment_native', 'wake_browser', 'wake_levels', 'wake_levels_asr'].includes(selected))) throw Error('raven_qa_scenario_invalid')
 // The caller must preserve operator edits and quit the ordinary app first.
 try { assertElectronStopped() } catch (error) {
   if (error.message === 'electron_already_running') throw Error('raven_qa_electron_already_running')
@@ -144,7 +144,7 @@ for (const file of model.files) {
 config.avatarCatalog = { ...config.avatarCatalog, avatars: [avatar], models: [model], locks: [] }
 if (liveVoice) {
   const studioLive = ['live_studio_silent', 'live_studio', 'live_studio_photo'].includes(selected)
-  const mode = studioLive ? 'studio' : ['live_voice', 'live_camera', 'live_chat_photo', 'live_youtube', 'live_youtube_zh', 'live_youtube_room'].includes(selected) ? 'conversation' : 'magic'
+  const mode = studioLive ? 'studio' : ['live_voice', 'live_natural', 'live_natural_patient', 'live_camera', 'live_chat_photo', 'live_youtube', 'live_youtube_zh', 'live_youtube_room'].includes(selected) ? 'conversation' : 'magic'
   avatar.experience = { ...defaultExperience(), ...avatar.experience, defaultMode: 'conversation' }
   if (studioLive) {
     const studio = avatar.experience.studio

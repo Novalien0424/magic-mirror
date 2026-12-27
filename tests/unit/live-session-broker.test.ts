@@ -20,10 +20,10 @@ describe('Main-owned Live WebRTC broker', () => {
     expect(parseLiveSessionOffer({ ...offer, instructions: 'x'.repeat(70000) })).toBeUndefined()
   })
 
-  it('sends a configured audio-only stateless session and only returns the SDP answer', async () => {
+  it.each([undefined, 'low'] as const)('uses the configured audio session with QA override %s and only returns SDP', async qaSpeechEagerness => {
     const fetchImpl = vi.fn(async (_url, _init) => Response.json({ session: { id: 'opaque-id' },
       transport: { type: 'webrtc', sdp } }, { status: 201 }))
-    const open = createLiveSessionBroker({ credentialSource, fetchImpl })
+    const open = createLiveSessionBroker({ credentialSource, fetchImpl, qaSpeechEagerness })
     const answer = await open(offer, new AbortController().signal)
     expect(answer).toEqual({ ok: true, sdp })
     const [url, init] = fetchImpl.mock.calls[0]!
@@ -31,7 +31,7 @@ describe('Main-owned Live WebRTC broker', () => {
     expect(init).toMatchObject({ method: 'POST', redirect: 'error', headers: { Authorization: 'Bearer synthetic-key' } })
     expect(JSON.parse(init.body)).toEqual({ transport: { type: 'webrtc', sdp },
       session: { model: LIVE_CONFIG.model, store: false, instructions: offer.instructions,
-        speech_eagerness: LIVE_CONFIG.speechEagerness, audio: { output: { voice: offer.voice } },
+        speech_eagerness: qaSpeechEagerness ?? LIVE_CONFIG.speechEagerness, audio: { output: { voice: offer.voice } },
         delegation: { type: 'responses', responses: { model: LIVE_CONFIG.backendModel, instructions: offer.backendInstructions,
           reasoning: { effort: LIVE_CONFIG.reasoningEffort }, max_output_tokens: LIVE_CONFIG.maxOutputTokens,
           parallel_tool_calls: false, tools: [{ ...offer.tools[0], type: 'function', strict: false }] } } } })

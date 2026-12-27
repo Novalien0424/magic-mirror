@@ -17,6 +17,7 @@ import { PORTRAIT_STUDIO, renderStudioText, studioFarewellSpeech, studioFirstSte
 import type { StudioEventIdentity, StudioReply, StudioRequest, StudioSessionEvent, StudioStep } from '../../shared/portrait-studio'
 import { playSpeechScript } from './speech-script'
 import { MAGIC_MIRROR } from '../../shared/magic-mirror'
+import { visualPlaybackContext } from './live-visual-context'
 import { IMAGE_SKILL, type ImageSkillEvent, type ImageSkillReply, type ImageSkillRequest } from '../../shared/image-skill'
 import { MemoryDialogue } from './memory-dialogue'
 import { isSpellAttempt, matchPlayRequest, matchMediaSource, spokenCommandKey } from '../../shared/spoken-command'
@@ -494,7 +495,7 @@ export function createRealtimeSession(
   let studioLive: ReturnType<typeof createLiveSession> | undefined
   let studioLiveTools: ReturnType<typeof bindRealtimeTools> = []
   let studioReplyTurn = -1
-  let studioComment: { started: boolean; finish(spoken: boolean): void } | undefined
+  let studioComment: { playback(active: boolean): void; finish(spoken: boolean): void } | undefined
   const closeLive = () => {
     chatWork?.reset()
     return Promise.all([chatLive?.close(), studioLive?.close()])
@@ -652,6 +653,9 @@ export function createRealtimeSession(
   let studioStepAbort = new AbortController()
   let studioStepSpeaking = false
   let studioListeningStep: string | undefined
+  const studioEarlyInputs = new Map<string, string>()
+  let studioQuestionInterrupted = false
+  let studioQuestionReply: string | undefined
   let studioCapturePaused = false
   const studioMutedTracks = new Map<MediaStreamTrack, boolean>()
   const studioIgnoredInputs = new Set<string>()
@@ -695,21 +699,42 @@ export function createRealtimeSession(
     if (closed || !input.onStudioRequest) return null
     try { return await input.onStudioRequest(request, studioIdentity()) } catch { return null }
   }
-  let imageCompletions = 0
+  const visualContext = visualPlaybackContext({
+    deliver: text => chatLive?.context(text),
+    dropped: () => liveReport('live_visual_context_dropped'),
+  })
+  function visualMetadata() {
+    if (!chatLive || chatLive !== live || studioActive) return {}
+    const owner = chatLive, turn = memoryTurnGeneration, dismissal = imageDismissal
+    return visualContext.begin(() => !closed && live === owner && chatLive === owner && !studioActive
+      && turn === memoryTurnGeneration && dismissal === imageDismissal && !mediaPlaybackActive
+      && !memoryResetPending && !returnToDormantPending && !farewellRequested)
+  }
+  const cancelPicture = new Set(IMAGE_SKILL.cancelPhrases.map(spokenCommandKey))
+  let imageAttempt = 0, imageOpening = false
   async function imageRequest(request: ImageSkillRequest): Promise<ImageSkillReply> {
-    const before = imageCompletions
-    if (request.action === 'dismiss') imageDismissal++
-    const epoch = imageDismissal
-    try {
-      const result = await input.onImageRequest?.(request, studioIdentity()) ?? { status: 'failed' as const, code: 'image_unavailable' }
-      if (chatWork && !closed && !studioActive && epoch === imageDismissal && before === imageCompletions
-        && result.status === 'accepted' && ['image_started', 'image_revising'].includes(result.code)) {
-        chatWork.setImage(true)
-        chatLive?.context(LIVE_PROMPTS.imagePending)
-      }
-      return result
+    const dismiss = request.action === 'dismiss'
+    if (dismiss) {
+      imageDismissal++
+      visualContext.clear()
     }
-    catch { return { status: 'failed', code: 'image_unavailable' } }
+    // Reserve before Main awaits provider configuration. Closing an earlier
+    // picture during replacement cannot retire the new request.
+    const reserve = !!chatWork && !studioActive && !chatWork.busy && (request.action === 'generate' || request.action === 'edit')
+    const attempt = reserve || dismiss ? ++imageAttempt : undefined
+    if (reserve || dismiss) imageOpening = reserve
+    if (reserve) chatWork.setImage(true)
+    let result: ImageSkillReply
+    try {
+      result = await input.onImageRequest?.(request, studioIdentity()) ?? { status: 'failed', code: 'image_unavailable' }
+    } catch { result = { status: 'failed', code: 'image_unavailable' } }
+    if (attempt === imageAttempt) {
+      imageOpening = false
+      if (reserve && !closed && !studioActive && result.status === 'accepted' && ['image_started', 'image_revising'].includes(result.code)) {
+        chatLive?.context(LIVE_PROMPTS.imagePending)
+      } else if (reserve || dismiss && result.code === 'image_dismissed') chatWork?.setImage(false)
+    }
+    return result
   }
   const sleepToolNames = new Set(toolSpecs.filter(spec => spec.handler === 'return_to_dormant').map(spec => spec.name))
   const mediaToolNames = new Set(toolSpecs.filter(spec => ['play', 'find_media', 'search_youtube', 'play_media', 'play_youtube', 'stop_media'].includes(spec.handler)).map(spec => spec.name))
@@ -800,6 +825,11 @@ export function createRealtimeSession(
       // A language switch may also come while painting, which has no listening step.
       if (studioStep && ['set_name', 'confirm_name', 'reject_name', 'repeat', 'answer', 'revise', 'finish', 'language'].includes(request.action)
         && (request.action !== 'language' && studioListeningStep !== studioStep.id || visitorInputs <= studioStepInputs)) return awaitingVisitor()
+      if (studioQuestionInterrupted && request.action !== 'exit') {
+        const item = memoryLatestItem, step = studioStep
+        if (!await studioReplyHeard() || commandTurnOwned || studioStep !== step || studioQuestionReply === item) return awaitingVisitor()
+        studioQuestionReply = item
+      }
       const reply = await studioRequest(request)
       if (!reply) return { outcome: 'failed' as const, studio: { status: 'failed' as const, code: 'studio_unavailable' } }
       return { outcome: reply.status, studio: reply, ...(reply.step ? { spoken: true } : {}) }
@@ -1235,7 +1265,7 @@ export function createRealtimeSession(
     })()
   }
   let cueSequence = 0
-  type SpeechCue = { signal: AbortSignal; abort: () => void; send: () => void; sent: boolean; finish?: (completed: boolean) => void; responseId?: string; spoken?: string; done: boolean; cleared: boolean; played: boolean; failed: boolean; finishing?: boolean; cancelSent?: boolean; clearSent?: boolean }
+  type SpeechCue = { signal: AbortSignal; abort: () => void; send: () => void; sent: boolean; finish?: (completed: boolean) => void; responseId?: string; spoken?: string; done: boolean; cleared: boolean; played: boolean; failed: boolean; finishing?: boolean; cancelSent?: boolean; clearSent?: boolean; studioQuestion?: StudioStep }
   const cues = new Map<string, SpeechCue>()
   let cueMuted: boolean | undefined
   let cueCancelTimer: ReturnType<typeof setTimeout> | undefined
@@ -1515,6 +1545,10 @@ export function createRealtimeSession(
       // A studio reveal is application speech: command-turn suppression never cancels it.
       const applicationOwned = ['mirror_scene_cue', 'mirror_sleep_cue', 'mirror_sleep_part', 'mirror_memory_question', 'mirror_studio', 'mirror_image'].some(key => typeof readProperty(metadata, key) === 'string')
       const ownedResponseId = readProperty(response, 'id')
+      if (typeof ownedResponseId === 'string') {
+        if (type === 'response.created') visualContext.created(readProperty(metadata, 'mirror_visual'), ownedResponseId)
+        else visualContext.completed(ownedResponseId, readProperty(response, 'status') === 'completed')
+      }
       if (typeof ownedResponseId === 'string' && readProperty(metadata, 'mirror_sleep_part') === farewellCueId) farewellParts.add(ownedResponseId)
       if (type === 'response.created' && typeof ownedResponseId === 'string' && !audioResponseOrder.has(ownedResponseId)) {
         audioResponseOrder.set(ownedResponseId, ++nextAudioResponseOrder)
@@ -1639,6 +1673,7 @@ export function createRealtimeSession(
         const drained = [responseId, ...[...memoryAudioResponses].filter(id => id !== responseId
           && order !== undefined && (audioResponseOrder.get(id) ?? Infinity) < order && !activeMemoryResponses.has(id))]
         for (const id of drained) {
+          visualContext.drained(id, type === 'output_audio_buffer.stopped')
           memoryAudioResponses.delete(id)
           audioResponseInputs.delete(id)
           finishedMemoryAudio.add(id)
@@ -1704,6 +1739,7 @@ export function createRealtimeSession(
     }
     if (type === 'response.output_audio_transcript.done' || type === 'response.audio_transcript.done') {
       const responseId = readProperty(event, 'response_id'), text = readProperty(event, 'transcript')
+      if (typeof text === 'string' && typeof responseId === 'string') visualContext.transcript(responseId, text)
       // RAM only, for the cue's own exactness check; it leaves with the cue.
       if (typeof text === 'string') for (const cue of cues.values()) if (cue.responseId !== undefined && cue.responseId === responseId) cue.spoken = text
       if (typeof text === 'string' && typeof responseId === 'string' && !applicationResponses.has(responseId) && !mediaPlaybackActive && !commandTurnOwned) {
@@ -1743,8 +1779,18 @@ export function createRealtimeSession(
         emitMetadata(input, 'realtime_observer_event', 'info', 'sleep_nonfarewell_output_suppressed', sessionGeneration, createdAt)
         return
       }
+      if (typeof responseId === 'string') visualContext.started(responseId)
       returnToDormantAudioStarted = true
       if (farewellResponseId && readProperty(event, 'response_id') === farewellResponseId) farewellAudioStarted = true
+      if (typeof responseId === 'string' && studioActive && studioStep?.phase === 'question' && studioStepSpeaking && studioListeningStep !== studioStep.id
+        && !returnToDormantPending && !farewellRequested && [...cues.values()].some(cue =>
+          cue.responseId === responseId && cue.studioQuestion === studioStep && !cue.signal.aborted)) {
+        // The guest can answer once this question is audible. Keep the preceding
+        // opening, comment, and silence cue protected through their playback tails.
+        studioListeningStep = studioStep.id
+        studioStepInputs = visitorInputs
+        setStudioCapturePaused(false)
+      }
       notifyAudioActivity('output_started')
       return
     }
@@ -1759,15 +1805,30 @@ export function createRealtimeSession(
     }
     if (type === 'input_audio_buffer.speech_started') {
       if (ignoreStudioInput(event)) return
+      const itemId = readProperty(event, 'item_id')
+      if (typeof itemId === 'string' && studioEarlyInputs.has(itemId)) {
+        emitMetadata(input, 'realtime_observer_event', 'info', 'transcript_duplicate_ignored', sessionGeneration, createdAt)
+        return
+      }
       if (greetingState === 'sent') greetingAbort.abort()
       if (studioActive && studioStep) {
-        void studioRequest({ action: 'step_activity', stepId: studioStep.id })
         if (studioStepSpeaking) {
+          if (studioStep.phase === 'question' && studioListeningStep === studioStep.id) {
+            if (typeof itemId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(itemId)) {
+              emitMetadata(input, 'realtime_observer_event', 'degraded', 'transcript_unavailable', sessionGeneration, createdAt)
+              return
+            }
+            studioEarlyInputs.set(itemId, studioStep.id)
+            if (studioEarlyInputs.size > 128) studioEarlyInputs.delete(studioEarlyInputs.keys().next().value!)
+            studioQuestionInterrupted = true
+            emitMetadata(input, 'realtime_observer_event', 'info', 'studio_question_interrupted', sessionGeneration, createdAt)
+          }
           const resume = studioStepBeforeQuestion || ['painting', 'revising', 'keepsake'].includes(studioStep.phase)
           studioStepAbort.abort()
           studioStepSpeaking = resume
           studioResumeStep = resume ? { ...studioStep, comment: undefined, silent: false } : undefined
         }
+        void studioRequest({ action: 'step_activity', stepId: studioStep.id })
       }
       localSearchClue = undefined
       modelAudioResponses.clear(); toolCallResponse = ''
@@ -1779,7 +1840,6 @@ export function createRealtimeSession(
         if (workingCount) { workingCount = 0; notifyAudioActivity('tool_finished') }
       }
       if (mediaPlaybackActive) return
-      const itemId = readProperty(event, 'item_id')
       memoryDialogue.speech(typeof itemId === 'string' ? itemId : '')
       if (pendingQuestion) {
         memoryInput('question_cancelled', pendingQuestion.token)
@@ -1836,6 +1896,7 @@ export function createRealtimeSession(
       return
     }
     if (type === 'conversation.item.input_audio_transcription.delta') {
+      if (ignoreStudioInput(event)) return
       const itemId = readProperty(event, 'item_id'), delta = readProperty(event, 'delta')
       if (mediaPlaybackActive || memoryTransportClosed || typeof itemId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(itemId)
         || typeof delta !== 'string' || finalCommandInputs.has(itemId) || memoryLatestItem && itemId !== memoryLatestItem || commandTurnOwned) return
@@ -1940,6 +2001,19 @@ export function createRealtimeSession(
       if (chatWork && !studioActive && !commandTurnOwned && itemId === memoryLatestItem) {
         if (transcriptKey === sleepKey)
           sleepTurn = memoryTurnGeneration
+        // An exact picture-specific stop is application-owned. A generic
+        // cancellation, model proposal or bystander conversation cannot replace work.
+        if (chatWork.imagePending && !mediaPlaybackActive && !memoryDialogue.active && !pendingQuestion
+          && !returnToDormantPending && !farewellRequested && cancelPicture.has(spokenCommandKey(transcript.toLowerCase()))) {
+          commandTurnOwned = true
+          memoryInput('control', itemId)
+          interruptCommandTurn()
+          void imageRequest({ action: 'dismiss' }).then(result => {
+            if (result.status === 'accepted') liveReport('live_task_stopped')
+            else liveReport('live_tool_stale')
+          })
+          return
+        }
         if (mediaStopMatched && chatWork.media && !mediaPlaybackActive) {
           commandTurnOwned = true
           memoryInput('control', itemId)
@@ -2210,7 +2284,8 @@ export function createRealtimeSession(
   }
   function liveListening(studio: boolean) {
     return !closed && !memoryTransportClosed && !memoryResetPending && !pendingQuestion && !memoryDialogue.active
-      && studio === studioActive && (!studio || !!studioStep && !studioStepSpeaking && studioStep.phase !== 'keepsake')
+      && studio === studioActive && (!studio || !!studioStep && studioStep.phase !== 'keepsake'
+        && (!studioStepSpeaking || studioStep.phase === 'question' && studioListeningStep === studioStep.id))
       && !studioCapturePaused && !mediaPlaybackActive && !returnToDormantPending && !farewellRequested
   }
   function interruptCommandTurn() {
@@ -2248,6 +2323,9 @@ export function createRealtimeSession(
       // Without speaker attribution we cannot grant another voice the right
       // to replace an active effect, request a photo, or change identity.
       if (!sleep && (work.competing(generation) || work.busy && !(mediaAction(name) && job?.turn === generation))) {
+        // Live already heard the correction. Preserve it as conversation
+        // without storing another transcript or queuing a second paid draw.
+        if (work.imagePending && name === 'edit_image') owner.context(LIVE_PROMPTS.imageChangePending)
         liveReport('live_task_busy')
         return backgroundResult({ status: 'ignored', code: 'tool_unavailable' })
       }
@@ -2313,10 +2391,7 @@ export function createRealtimeSession(
         'realtime_disconnect', 'failed', 'cause=transport_disconnected') },
       speaking(active) {
         if (closed || live !== owner) return
-        if (studio && studioComment) {
-          if (active) studioComment.started = true
-          else if (studioComment.started) studioComment.finish(true)
-        }
+        if (studio) studioComment?.playback(active)
         if (active) {
           liveSpokeFor = studio ? '' : memoryLatestItem
           liveReport('live_output_started')
@@ -2471,6 +2546,7 @@ export function createRealtimeSession(
     setStudioCapturePaused(false)
     studioStepAbort.abort()
     for (const controller of speechScripts) controller.abort()
+    visualContext.clear()
     imageCues.abort(); studioPhoto = undefined; imageClosed = true
     clearCommandCandidate()
     pendingQuestion = undefined
@@ -2561,6 +2637,7 @@ export function createRealtimeSession(
     const id = `scene-${sessionGeneration}-${++cueSequence}`
     const cue: SpeechCue = {
       signal, finish: onFinished, sent: false, done: false, cleared: false, played: false, failed: false,
+      ...(metadata?.mirror_studio === 'question' && studioStep?.id === metadata.mirror_studio_step ? { studioQuestion: studioStep } : {}),
       send: () => {
         try { transport.sendEvent({ type: 'response.create', event_id: id, response: { ...response, metadata: { mirror_scene_cue: id, ...metadata } } }) }
         catch { cue.failed = true; cue.done = true; cue.played = true; cue.cleared = true; releaseFinishedCues() }
@@ -2643,7 +2720,7 @@ export function createRealtimeSession(
         prefix_padding_ms: turnDetection.prefixPaddingMs, silence_duration_ms: turnDetection.silenceDurationMs } : {}),
     } } } } })
   }
-  /** Application narration is a listen-after-speaking turn, including its DSP tail. */
+  /** Protected Studio narration holds the microphone through its DSP tail. */
   function setStudioCapturePaused(paused: boolean, notify = true): void {
     const changed = studioCapturePaused !== paused
     if (changed) {
@@ -2662,12 +2739,14 @@ export function createRealtimeSession(
   }
   function ignoreStudioInput(event: unknown): boolean {
     const item = readProperty(event, 'item_id')
-    if (!studioCapturePaused && !(typeof item === 'string' && studioIgnoredInputs.has(item))) return false
+    const earlyStep = typeof item === 'string' ? studioEarlyInputs.get(item) : undefined
+    const stale = earlyStep !== undefined && (!studioActive || studioStep?.id !== earlyStep)
+    if (!stale && !studioCapturePaused && !(typeof item === 'string' && studioIgnoredInputs.has(item))) return false
     if (typeof item === 'string') {
       studioIgnoredInputs.add(item); rememberStudioTurn(item)
       if (studioIgnoredInputs.size > 128) studioIgnoredInputs.delete(studioIgnoredInputs.values().next().value!)
     }
-    emitMetadata(input, 'realtime_observer_event', 'info', 'studio_narration_input_ignored', sessionGeneration, createdAt)
+    emitMetadata(input, 'realtime_observer_event', 'info', stale ? 'studio_event_stale' : 'studio_narration_input_ignored', sessionGeneration, createdAt)
     return true
   }
   async function studioReplyHeard(): Promise<boolean> {
@@ -2909,7 +2988,23 @@ export function createRealtimeSession(
   function reactToAnswer(owner: ReturnType<typeof createLiveSession>, instructions: string, signal: AbortSignal) {
     return new Promise<boolean>(resolve => {
       const cancel = () => finish(false)
-      const timer = setTimeout(cancel, 12000)
+      // The startup watchdog must not cut off a reaction that has begun.
+      // Retain a separate bound for a missing playback-complete event.
+      let started = false
+      const timeout = () => {
+        emitMetadata(input, 'realtime_observer_event', 'degraded',
+          started ? 'studio_reaction_playback_timeout' : 'studio_reaction_start_timeout', sessionGeneration, createdAt)
+        finish(false)
+      }
+      let timer = setTimeout(timeout, 12000)
+      function playback(active: boolean) {
+        if (!active && started) finish(true)
+        else if (active && !started) {
+          started = true
+          clearTimeout(timer)
+          timer = setTimeout(timeout, 24000)
+        }
+      }
       function finish(spoken: boolean) {
         if (studioComment?.finish !== finish) return
         studioComment = undefined
@@ -2917,7 +3012,7 @@ export function createRealtimeSession(
         signal.removeEventListener('abort', cancel)
         resolve(spoken)
       }
-      studioComment = { started: false, finish }
+      studioComment = { playback, finish }
       signal.addEventListener('abort', cancel, { once: true })
       owner.context(instructions)
       owner.context(LIVE_PROMPTS.studioReaction, 'session.instructions.append')
@@ -2933,6 +3028,8 @@ export function createRealtimeSession(
     const controller = new AbortController()
     studioStepAbort = controller; studioStep = step; studioStepSpeaking = true; studioStepInputs = visitorInputs
     studioListeningStep = undefined
+    studioQuestionInterrupted = false
+    studioQuestionReply = undefined
     setStudioCapturePaused(true)
     studioStepBeforeQuestion = !!opening || !!step.comment || !!step.silent; studioResumeStep = undefined
     // Required structured turns cannot silently become an unrecorded chat reply.
@@ -2988,8 +3085,10 @@ export function createRealtimeSession(
         } else if (step.phase === 'keepsake') await studioRequest({ action: 'deliver', stepId: step.id })
         else if (step.phase === 'reveal' && step.final) await studioRequest({ action: 'finish' })
         else {
-          studioListeningStep = step.id
-          studioStepInputs = visitorInputs
+          if (studioListeningStep !== step.id) {
+            studioListeningStep = step.id
+            studioStepInputs = visitorInputs
+          }
           if (step.phase === 'reveal') studioRevealInputs = visitorInputs
           await studioRequest({ action: 'step_ready', stepId: step.id })
         }
@@ -3167,7 +3266,7 @@ export function createRealtimeSession(
             // The application owns this answer. Adding the image does not trigger another reply.
             session.addImage(frame.dataUrl, { triggerResponse: false })
             transport.sendEvent({ type: 'response.create', response: { instructions: `${baseInstructions}\n\n${IMAGE_SKILL.cameraAnswer}\n\n${IMAGE_SKILL.language[request.language]}`,
-              tool_choice: 'none', metadata: { mirror_image: 'camera' } } })
+              tool_choice: 'none', metadata: { mirror_image: 'camera', ...visualMetadata() } } })
             return true
           } catch {
             emitMetadata(input, 'realtime_observer_event', 'degraded', 'camera_image_send_failed', sessionGeneration, createdAt)
@@ -3186,8 +3285,9 @@ export function createRealtimeSession(
     if (closed || identity.realtimeSessionId !== input.sessionId || identity.sessionGeneration !== sessionGeneration) {
       emitMetadata(input, 'realtime_observer_event', 'info', 'image_event_stale', sessionGeneration, createdAt); return
     }
-    if (event.event === 'ready' || event.event === 'line' || event.event === 'closed') {
-      if (event.event !== 'closed') imageCompletions++
+    if (!imageOpening || event.event !== 'closed') {
+      imageOpening = false
+      imageAttempt++
       chatWork?.setImage(false)
     }
     if (event.event !== 'line' && imageStateItem) { deleteConversationItem(imageStateItem, 'turn'); imageStateItem = undefined }
@@ -3228,7 +3328,7 @@ export function createRealtimeSession(
             transport.sendEvent({ type: 'conversation.item.create', item: { id: imageRevealItem, type: 'message', role: 'user', content: [{ type: 'input_image', image_url: dataUrl }] } })
           }
           transport.sendEvent({ type: 'response.create', response: { instructions: `${baseInstructions}\n\n${dataUrl ? IMAGE_SKILL.reveal : IMAGE_SKILL.revealBlind}\n\n${IMAGE_SKILL.language[magic ? event.language : replyLanguage === 'english' ? 'en' : 'zh']}`,
-            tool_choice: 'none', metadata: { mirror_image: 'reveal' } } })
+            tool_choice: 'none', metadata: { mirror_image: 'reveal', ...(dataUrl ? visualMetadata() : {}) } } })
           imageRevealInputs = visitorInputs
           return true
         } catch { emitMetadata(input, 'realtime_observer_event', 'degraded', 'image_reveal_failed', sessionGeneration, createdAt); return false }

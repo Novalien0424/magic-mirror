@@ -82,7 +82,7 @@ describe('Live voice session', () => {
     const configured = { ...avatar, experience: { ...experience, studio: { ...experience.studio, character: 'A poetic painter.' } } }
     const spec = livePrompts(configured, studioToolSpecs(configured), true)
     expect(spec.instructions).toContain('A poetic painter.')
-    expect(spec.backendInstructions).toContain('A poetic painter.')
+    expect(spec.backendInstructions).not.toContain('A poetic painter.')
     const f = fixture(true)
     await f.client.connect()
     const offer = f.options.open.mock.calls[0]![0]
@@ -92,9 +92,10 @@ describe('Live voice session', () => {
     for (const name of ['find_media','memory','play_youtube','start_portrait_studio']) expect(tools).not.toContain(name)
     f.client.studioStep('The next answer belongs to question 3.', 'question')
     const updates = f.channel.send.mock.calls.map(([data]) => JSON.parse(data))
-    expect(updates[0]).toMatchObject({ type: 'session.thinking.append', content: 'The next answer belongs to question 3.' })
-    expect(updates[1].session.delegation.responses.instructions).toContain('question 3.')
-    f.receive({ type: 'session.thinking.appended', client_event_id: updates[0].event_id })
+    expect(updates[0].session.delegation.responses.tool_choice).toBe('none')
+    expect(updates[1]).toMatchObject({ type: 'session.thinking.append', content: 'The next answer belongs to question 3.' })
+    expect(updates[0].session.delegation.responses.instructions).toContain('question 3.')
+    f.receive({ type: 'session.thinking.appended', client_event_id: updates[1].event_id })
     f.client.studioStep('Question 4', 'question', true)
     const timeout = f.channel.send.mock.calls.slice(2).map(([data]) => JSON.parse(data))
     expect(timeout.at(-1)).toMatchObject({ type: 'response.item.create', item: { role: 'developer',
@@ -106,21 +107,28 @@ describe('Live voice session', () => {
     f.client.studioStep('Still painting', 'painting')
     f.client.studioStep('Picture displayed', 'reveal')
     const reveal = f.channel.send.mock.calls.map(([data]) => JSON.parse(data))
-    expect(reveal.filter(e => e.type === 'session.update').map(e => e.session.delegation.responses.tool_choice)).toEqual(['auto', 'required'])
+    expect(reveal.filter(e => e.type === 'session.update').map(e => e.session.delegation.responses.tool_choice)).toEqual(['auto', 'none'])
     expect(reveal.at(-1)).toMatchObject({ type: 'response.item.create', item: { role: 'developer',
       content: [{ text: 'Picture displayed' }] } })
+    f.options.listen.mockReturnValue(false)
+    f.client.visitorStarted()
+    expect(f.channel.send).toHaveBeenCalledTimes(reveal.length)
+    f.options.listen.mockReturnValue(true)
+    f.client.visitorStarted()
+    f.client.visitorStarted()
+    expect(f.channel.send).toHaveBeenCalledTimes(reveal.length + 1)
+    expect(JSON.parse(f.channel.send.mock.calls.at(-1)![0]).session.delegation.responses.tool_choice).toBe('required')
     for (const e of reveal) if (e.type === 'session.thinking.append')
       f.receive({ type: 'session.thinking.appended', client_event_id: e.event_id })
     const closing = f.client.close()
     f.receive({ type: 'session.closed' })
     await closing
   })
-  it('keeps the published persona in both prompts and uses only enabled Magic Mirror tools', () => {
+  it('keeps the published persona with the voice and uses only enabled Magic Mirror tools', () => {
     const prompts = livePrompts({ ...avatar, experience: { ...sessionExperience(defaultExperience()), defaultMode: 'magic' } })
-    for (const prompt of [prompts.instructions, prompts.backendInstructions]) {
-      expect(prompt).toContain(avatar.name)
-      expect(prompt).toContain(avatar.personality)
-      expect(prompt).toContain(avatar.speakingStyle)
+    for (const content of [avatar.name, avatar.personality, avatar.speakingStyle]) {
+      expect(prompts.instructions).toContain(content)
+      expect(prompts.backendInstructions).not.toContain(content)
     }
     expect(prompts.tools.map(t => t.name).sort()).toEqual(['create_image','dismiss_image','edit_image','return_to_dormant','set_reply_language'])
     expect(prompts.backendInstructions).toContain('FAIREST')

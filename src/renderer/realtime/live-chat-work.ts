@@ -43,6 +43,7 @@ export class LiveChatWork {
   }) {}
 
   get media() { return this.current }
+  get imagePending() { return this.painting }
   get busy() { return !!this.current || this.painting }
   competing(turn: number) { return turn <= this.blockedThrough && turn !== this.current?.turn }
 

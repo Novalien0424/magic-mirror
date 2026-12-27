@@ -134,7 +134,7 @@ function commitTurn(probe: AdapterProbe, itemId: string) {
 const cameraPermit = { status: 'accepted' as const, code: 'image_camera_requested', runId: 'camera-request' };
 const cameraSnapshot = { dataUrl: 'data:image/jpeg;base64,/9j/2Q==', width: 1920, height: 1080 };
 const cameraResponse = expect.objectContaining({ type: 'response.create',
-  response: expect.objectContaining({ metadata: { mirror_image: 'camera' }, tool_choice: 'none' }),
+  response: expect.objectContaining({ metadata: expect.objectContaining({ mirror_image: 'camera' }), tool_choice: 'none' }),
 });
 
 describe("RealtimeSession adapter", () => {
@@ -790,7 +790,7 @@ describe("RealtimeSession adapter", () => {
     } finally { await handle.close('manual_stop'); }
   });
   it('answers a Live camera delegation through one application response with no Live continuation', async () => {
-    const probe = makeAdapterProbe();
+    const probe = makeAdapterProbe(), context = vi.fn();
     let live!: Parameters<NonNullable<RealtimeSessionDependencies['createLive']>>[0];
     const capture = vi.fn(async () => cameraSnapshot);
     const handle = createRealtimeSession({
@@ -799,7 +799,7 @@ describe("RealtimeSession adapter", () => {
       dependencies: { ...probe.dependencies, createLive: options => {
         live = options;
         return { connect: async () => {}, close: async () => {}, sync: vi.fn(), studioStep: vi.fn(), studioReply: vi.fn(),
-          visitorStarted: vi.fn(), visitorStopped: vi.fn(), context: vi.fn(), endLookup: vi.fn(), beginLookup: vi.fn(), reset: vi.fn(),
+          visitorStarted: vi.fn(), visitorStopped: vi.fn(), context, endLookup: vi.fn(), beginLookup: vi.fn(), reset: vi.fn(),
           interrupt: vi.fn(), replaceTrack: vi.fn(), speaking: false };
       } },
     });
@@ -813,6 +813,17 @@ describe("RealtimeSession adapter", () => {
       expect(capture).toHaveBeenCalledOnce();
       expect(probe.addImage).toHaveBeenCalledExactlyOnceWith(cameraSnapshot.dataUrl, { triggerResponse: false });
       expect(probe.sendEvent.mock.calls.filter(([e]) => e.type === 'response.create')).toEqual([[cameraResponse]]);
+      const metadata = probe.sendEvent.mock.calls.find(([e]) => e.type === 'response.create')![0].response.metadata;
+      expect(metadata.mirror_visual).toEqual(expect.any(String));
+      const emit = (type: string, extra = {}) => probe.emit('transport_event', { type, response_id: 'visual', ...extra });
+      context.mockClear();
+      emit('response.created', { response: { id: 'visual', metadata } });
+      emit('output_audio_buffer.started');
+      emit('response.output_audio_transcript.done', { transcript: 'Synthetic colors' });
+      emit('response.done', { response: { id: 'visual', metadata, status: 'completed' } });
+      expect(context).not.toHaveBeenCalled();
+      emit('output_audio_buffer.stopped');
+      await vi.waitFor(() => expect(context).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Synthetic colors')));
     } finally { await handle.close('manual_stop'); }
   });
   it.each(['refused_send', 'capture_failure'])('provides one failure cue and accepts a fresh camera request after %s', async boundary => {

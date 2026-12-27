@@ -307,6 +307,105 @@ describe('Portrait Studio in the Realtime session', () => {
     }
     await handle.close('test_complete')
   })
+
+  it.each(['Live', 'Realtime'] as const)('records one early %s answer for the question it interrupted', async dialect => {
+    const p = probe(), track = { enabled: true }
+    let live: LiveOptions | undefined, mirror: ReturnType<typeof createRealtimeSession>
+    const studioReply = vi.fn(), report = vi.fn()
+    const createLive: NonNullable<RealtimeSessionDependencies['createLive']> = options => {
+      live = options
+      return { connect: async () => {}, sync: vi.fn(), close: vi.fn(async () => {}), studioStep: vi.fn(), studioReply,
+        visitorStarted: vi.fn(), visitorStopped: vi.fn(), context: vi.fn(), endLookup: vi.fn(), beginLookup: vi.fn(),
+        reset: vi.fn(), interrupt: vi.fn(), replaceTrack: vi.fn(), speaking: false }
+    }
+    const config = defaultExperience()
+    config.studio.askName = false
+    config.studio.startScript = '歡迎來到畫室。'
+    const main = createStudioRuntime({ concepts: { select: async () => ({ ok: true, concept: SAMPLE_STUDIO_CONCEPT, elapsedMs: 0 }) },
+      provider: () => ({ generate: vi.fn(), edit: vi.fn() }) as unknown as PortraitImageProvider,
+      dispatch: command => { if (command.type === 'studio_event') mirror.studioEvent?.(command.event, ID); return true },
+      activity: vi.fn(), report })
+    const { handle, reasons, memoryInput, requests } = session(p, request => request.action === 'start'
+      ? main.start(ID, config, request.source) : main.handle(request, ID), {
+      mediaStream: { getAudioTracks: () => [track] } as unknown as MediaStream,
+      ...(dialect === 'Live' ? { snapshot: { ...snapshot, realtimeDialogue: LIVE_CONFIG.model }, openLiveSession: vi.fn(),
+        attachLive: vi.fn(), dependencies: { ...p.dependencies, createLive } } : {}),
+    })
+    mirror = handle
+    try {
+      await handle.connect()
+      const started = main.start(ID, config, 'visitor')
+      handle.studioEvent!({ event: 'enter', firstStep: started.next ?? '', language: 'zh', startScript: config.studio.startScript, step: started.step! }, ID)
+      const output = async (index: number, responseId: string) => {
+        await vi.waitFor(() => expect(responses(p)[index]).toBeDefined())
+        const metadata = responses(p)[index]!.metadata
+        p.event({ type: 'response.created', response: { id: responseId, metadata } })
+        p.event({ type: 'output_audio_buffer.started', response_id: responseId })
+        return metadata
+      }
+      const opening = await output(0, 'opening')
+      expect(opening).toMatchObject({ mirror_studio: 'opening' })
+      expect(track.enabled).toBe(false)
+      p.event({ type: 'input_audio_buffer.speech_started', item_id: 'opening-echo' })
+      p.event({ type: 'input_audio_buffer.committed', item_id: 'opening-echo' })
+      expect(p.sent.some(e => e.type === 'response.cancel')).toBe(false)
+      p.event({ type: 'response.done', response: { id: 'opening', status: 'completed', metadata: opening } })
+      p.event({ type: 'output_audio_buffer.stopped', response_id: 'opening' })
+
+      const question = await output(1, 'question')
+      expect(question).toMatchObject({ mirror_studio: 'question' })
+      expect(track.enabled).toBe(true)
+      expect(live?.listen()).toBe(dialect === 'Live' ? true : undefined)
+      expect(live?.audible()).toBe(dialect === 'Live' ? false : undefined)
+      const visitor = { item_id: 'early-answer' }
+      p.event({ type: 'input_audio_buffer.speech_started' })
+      expect(p.sent.some(e => e.type === 'response.cancel')).toBe(false)
+      p.event({ type: 'input_audio_buffer.speech_started', ...visitor })
+      p.event({ type: 'input_audio_buffer.speech_started', ...visitor })
+      p.event({ type: 'output_audio_buffer.cleared', response_id: 'question' })
+      p.event({ type: 'response.done', response: { id: 'question', status: 'cancelled', metadata: question } })
+      p.event({ type: 'input_audio_buffer.speech_stopped', ...visitor })
+      p.event({ type: 'input_audio_buffer.committed', ...visitor })
+      expect(p.sent.filter(e => e.type === 'response.cancel')).toEqual([{ type: 'response.cancel', response_id: 'question' }])
+      expect(reasons()).toContain('studio_question_interrupted')
+      expect(requests.filter(request => request.action === 'step_activity')).toHaveLength(1)
+      const answer = (answer: string) => dialect === 'Live'
+        ? live!.invoke('studio_answer', JSON.stringify({ question: 1, answer, language: 'zh' }), live!.visitorTurn?.())
+        : call(tool(p.agents.find(agent => agent.name === 'magic-mirror-portrait-studio')!, 'studio_answer'), { question: 1, answer, language: 'zh' })
+      if (live) vi.useFakeTimers()
+      const first = answer('我騎腳踏車。')
+      expect(requests.filter(request => request.action === 'answer')).toHaveLength(0)
+      p.event({ type: 'conversation.item.input_audio_transcription.completed', ...visitor, transcript: '我騎腳踏車。' })
+      await first
+      await answer('錯誤的第二個答案。')
+      // Late receipts for the cut-off question cannot count as a fresh visitor reply.
+      p.event({ type: 'input_audio_buffer.committed', ...visitor })
+      p.event({ type: 'conversation.item.input_audio_transcription.delta', ...visitor, delta: '魔鏡阿魔鏡' })
+      p.event({ type: 'conversation.item.input_audio_transcription.completed', ...visitor, transcript: '錯誤的第二個答案。' })
+      expect(requests.filter(request => request.action === 'answer')).toEqual([
+        { action: 'answer', question: 1, answer: '我騎腳踏車。', language: 'zh' },
+      ])
+      expect(report.mock.calls.filter(([reason]) => reason === 'studio_answer_recorded')).toHaveLength(1)
+      expect(memoryInput).toHaveBeenCalledWith('control', 'early-answer', '', expect.objectContaining(ID))
+      expect(reasons()).toContain('studio_event_stale')
+      if (live) {
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(live.audible()).toBe(true)
+        live.speaking(true)
+        await vi.advanceTimersByTimeAsync(9100)
+        expect(reasons()).not.toContain('studio_speech_failed')
+        expect(responses(p)).toHaveLength(2)
+        live.speaking(false)
+        await vi.advanceTimersByTimeAsync(250)
+        expect(responses(p)[2]?.metadata).toMatchObject({ mirror_studio: 'question' })
+      }
+    } finally {
+      if (live) vi.useRealTimers()
+      main.close('test_complete')
+      await handle.close('test_complete')
+    }
+  })
+
   it('finishes both reveal segments and their processed tails before accepting a preference', async () => {
     const p = probe(), tails: (() => void)[] = []
     const { handle, requests } = session(p, () => accepted('ok'), { waitForOutputTail: () => new Promise<void>(resolve => tails.push(resolve)) })

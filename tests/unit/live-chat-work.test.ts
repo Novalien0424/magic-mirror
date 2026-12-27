@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRealtimeSession, type RealtimeSessionDependencies } from '../../src/renderer/realtime/realtime-session-adapter'
 import { createDeterministicRealtimeTransport } from '../../src/renderer/realtime/realtime-transport'
+import { LIVE_PROMPTS } from '../../src/shared/live-prompts'
 import { LIVE_CONFIG } from '../../src/shared/live-config'
 import type { MediaSkillRequest } from '../../src/shared/media-skill'
 import type { MediaDiscoveryReply } from '../../src/shared/media-discovery'
@@ -79,7 +80,7 @@ function fixture() {
   const searchReply = new Promise<YoutubeSearchReply>(resolve => { resolveSearch = resolve })
   const onSearchYoutube = vi.fn(() => searchReply)
   const onMediaRequest = vi.fn(async (_request: MediaSkillRequest) => 'accepted' as const)
-  const onImageRequest = vi.fn(async (_request: ImageSkillRequest) => ({ status: 'accepted' as const, code: 'image_started' }))
+  const onImageRequest = vi.fn(async (_request: ImageSkillRequest) => ({ status: 'accepted' as const, code: _request.action === 'dismiss' ? 'image_dismissed' : 'image_started' }))
   const onFindMedia = vi.fn(async (_request: {query: string}): Promise<MediaDiscoveryReply> => ({
     status: 'accepted' as const, code: 'media_discovery_no_match' as const, resources: [], total: 0,
   }))
@@ -142,7 +143,7 @@ function fixture() {
     await tick()
     await closing
   }
-  return { turn, begin, reply, result, completeSearch, beginSearch, playOriginal, playRequests, onSearchYoutube, tick, close, send,
+  return { emit, turn, begin, reply, result, completeSearch, beginSearch, playOriginal, playRequests, onSearchYoutube, tick, close, send,
     handle, onFindMedia, onImageRequest, speak: (active: boolean) => speak(active) }
 }
 
@@ -265,6 +266,74 @@ describe('Mirror Chat live work during room speech', () => {
       await f.playOriginal()
       await f.tick(13000)
       expect(f.playRequests()).toEqual([])
+    } finally { await f.close() }
+  })
+
+  it.each(['取消這張圖！', 'Cancel the picture.', '不要畫了'])('accepts %s once for a pending picture only', async stop => {
+    const f = fixture()
+    try {
+      await f.handle.connect()
+      await f.turn('original', 'Draw a fox.')
+      f.begin('picture')
+      await f.reply('picture', 'create', { name: 'create_image', args: { prompt: 'Fox', source: 'description', picture: 'portrait', language: 'zh' } })
+      await f.turn('quote', '「取消這張圖」')
+      await f.turn('negated', 'Do not cancel the picture.')
+      await f.turn('generic', 'Stop.')
+      f.emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'quote', transcript: stop })
+      expect(f.onImageRequest).toHaveBeenCalledOnce()
+      await f.turn('stop', stop)
+      f.emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'stop', transcript: stop })
+      await f.turn('later', stop)
+      await f.tick(16000)
+      expect(f.onImageRequest).toHaveBeenCalledTimes(2)
+      expect(f.onImageRequest.mock.calls[1]?.[0]).toEqual({ action: 'dismiss' })
+      expect(f.send.filter(e => e.type === 'session.commentary.append')).toHaveLength(0)
+    } finally { await f.close() }
+  })
+
+  it('accepts a stop during replacement preflight and never re-arms a cancelled request on late success', async () => {
+    const f = fixture()
+    let finish!: () => void
+    f.onImageRequest.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ status: 'accepted', code: 'image_started' })
+    }))
+    try {
+      await f.handle.connect()
+      await f.turn('new', 'Draw a fox.')
+      f.begin('picture')
+      await f.reply('picture', 'create', { name: 'create_image', args: { prompt: 'Fox', source: 'description', picture: 'portrait', language: 'zh' } })
+      f.handle.imageEvent!({ event: 'closed', id: 'previous' }, { realtimeSessionId: 'synthetic-chat', sessionGeneration: 1 })
+      await f.turn('cancel', '停止畫圖')
+      expect(f.onImageRequest.mock.calls[1]?.[0]).toEqual({ action: 'dismiss' })
+      finish()
+      await f.tick(16000)
+      expect(f.send.some(e => e.type === 'session.commentary.append')).toBe(false)
+      await f.turn('cancel-again', '停止畫圖')
+      expect(f.onImageRequest).toHaveBeenCalledTimes(2)
+    } finally { await f.close() }
+  })
+
+  it('keeps a suggested change conversational until a new request after the reveal', async () => {
+    const f = fixture()
+    try {
+      await f.handle.connect()
+      await f.turn('original', 'Draw a fox.')
+      f.begin('picture')
+      await f.reply('picture', 'create', { name: 'create_image', args: { prompt: 'Fox', source: 'description', picture: 'portrait', language: 'zh' } })
+      const edit = { name: 'edit_image', args: { prompt: 'White fox', language: 'zh' } }
+      await f.turn('revision', 'Actually, a white one.')
+      f.begin('change')
+      await f.reply('change', 'update', edit)
+      expect(f.onImageRequest).toHaveBeenCalledOnce()
+      expect(f.send.filter(e => e.type === 'session.thinking.append').map(e => e.content).join('')).toContain(LIVE_PROMPTS.imageChangePending)
+      f.handle.imageEvent!({ event: 'ready', id: 'draw', imageUrl: 'magic-mirror-media://image-skill/fixture', language: 'zh' },
+        { realtimeSessionId: 'synthetic-chat', sessionGeneration: 1 })
+      await f.tick()
+      expect(f.onImageRequest).toHaveBeenCalledOnce()
+      await f.turn('request', 'Now apply that change.')
+      f.begin('apply')
+      await f.reply('apply', 'updated', edit)
+      expect(f.onImageRequest.mock.calls[1]?.[0]).toMatchObject({ action: 'edit', prompt: 'White fox' })
     } finally { await f.close() }
   })
 

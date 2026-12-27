@@ -14,16 +14,49 @@ describe('effective avatar prompt', () => {
     const studio = livePrompts(avatar, studioToolSpecs(avatar), true)
     const mirror = livePrompts(magic)
     for (const mode of [chat, studio, mirror]) {
-      expect(mode.instructions).toContain('without asking for permission or confirmation')
       expect(JSON.stringify(mode)).not.toMatch(/requests? permission|asks? permission|permission question|fresh application-owned photo permission|image_consent_pending/i)
     }
     expect(chat.backendInstructions).toContain('For “draw me” use photo directly')
-    expect(chat.backendInstructions).toContain('only after the frame arrives')
-    expect(studio.backendInstructions).toContain('Keep listening for the answer')
-    expect(mirror.instructions).toContain('The wish starts the transformation')
+    expect(chat.instructions).toContain('Delegate directly and wait for a result')
+    expect(studio.instructions).toContain('Attach or retake a requested reference photo during the current Studio step')
+    expect(mirror.instructions).toContain('starts a portrait')
     for (const field of ['approval', 'denial', 'cameraConsent', 'cameraScreen', 'consentTimeoutMs', 'countdownMs']) {
       expect(IMAGE_SKILL).not.toHaveProperty(field)
     }
+  })
+  it('preserves character and flexible turn-taking in voice without duplicating delivery rules in the backend', () => {
+    const avatar = { name: 'Raven', personality: 'Patient and mischievous.', speakingStyle: 'Speak at an unhurried pace.',
+      wakeGreeting: 'Welcome.', sleepFarewell: 'Farewell.', sleepPhrase: '晚安，烏鴉。' }
+    const prompt = livePrompts(avatar)
+    for (const content of [avatar.name, avatar.personality, avatar.speakingStyle, avatar.sleepPhrase, 'Backchannel policy',
+      'Interruption policy', 'Delegation policy', 'Ask a follow-up only when the guest would benefit', 'Keep the selected language']) {
+      expect(prompt.instructions).toContain(content)
+    }
+    for (const content of [avatar.personality, avatar.speakingStyle, avatar.wakeGreeting, avatar.sleepFarewell]) {
+      expect(prompt.backendInstructions).not.toContain(content)
+    }
+    for (const tool of avatarRealtimeTools(avatar)) {
+      for (const rule of [tool.rules.useWhen, tool.rules.avoidWhen]) expect(prompt.backendInstructions).toContain(rule)
+    }
+    expect(prompt.backendInstructions).toContain('Do not record a language-switch request as a Studio answer')
+  })
+
+  it('describes only the capabilities available to each mode', () => {
+    const avatar = { name: 'Raven', personality: 'Welcoming.', speakingStyle: 'Calm.', wakeGreeting: '', sleepFarewell: '' }
+    const enabled = livePrompts(avatar)
+    const disabled = livePrompts({ ...avatar, skills: { imageGeneration: false } })
+    const magic = livePrompts({ ...avatar, experience: { ...sessionExperience(defaultExperience()), defaultMode: 'magic' } })
+    const studio = livePrompts(avatar, undefined, true)
+    expect(enabled.instructions).toContain('Find and play requested YouTube media')
+    expect(disabled.instructions).toContain('Look through the camera on request')
+    expect(disabled.instructions).not.toContain('Create a requested drawing')
+    for (const prompt of [magic, studio]) {
+      for (const instruction of ['YouTube', 'local music', 'Look through the camera', 'recall, save or change facts'])
+        expect(prompt.instructions).not.toContain(instruction)
+    }
+    expect(magic.backendInstructions).toContain('exact prompt FAIREST')
+    expect(studio.backendInstructions).toContain('separate agreement')
+    expect(studio.tools.map(tool => tool.name)).toContain('studio_answer')
   })
   it('gives comments the chosen character and delivery without ordinary conversation length or tool instructions', () => {
     const experience = defaultExperience()

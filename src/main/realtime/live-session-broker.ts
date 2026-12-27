@@ -67,6 +67,7 @@ async function readAnswer(response: Response): Promise<LiveSessionAnswer> {
 
 /** Main alone authenticates the Live offer exchange, with the fixed model pins. */
 export function createLiveSessionBroker(options: {
+  qaSpeechEagerness?: 'low'
   credentialSource: RealtimeCredentialSource
   fetchImpl?: typeof fetch
   timeoutMs?: number
@@ -92,7 +93,7 @@ export function createLiveSessionBroker(options: {
             model: LIVE_CONFIG.model,
             store: false,
             instructions: offer.instructions,
-            speech_eagerness: LIVE_CONFIG.speechEagerness,
+            speech_eagerness: options.qaSpeechEagerness ?? LIVE_CONFIG.speechEagerness,
             audio: { output: { voice: offer.voice } },
             delegation: {
               type: 'responses',

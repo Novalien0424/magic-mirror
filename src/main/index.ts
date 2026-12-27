@@ -2066,7 +2066,12 @@ void app.whenReady().then(async () => {
       return wakeCalibration!.command(command)
     },
     voicePreview,
-    openLiveSession: createLiveSessionBroker({ credentialSource }),
+    openLiveSession: createLiveSessionBroker({
+      credentialSource,
+      qaSpeechEagerness: phase4QaEnabled && !physicalDeviceQa && !nativeCameraJourneyQa
+        && process.env['MIRROR_RAVEN_CONVERSATION_QA'] === '1'
+        && process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_natural_patient' ? 'low' : undefined,
+    }),
     getWakeInput: () => wakeSupervisor?.snapshot().input,
     ipcMain: webConsoleRegistry.registrar,
     runtime,

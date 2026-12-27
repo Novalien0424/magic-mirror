@@ -75,6 +75,7 @@ export function createLiveSession(options: LiveOptions) {
     events.send(JSON.stringify(event))
   }
   let structuredStep = false
+  let waitingForGuest = false
   const delegation = createLiveDelegation({ send, invoke: options.invoke, report: options.report, finalized: options.finalized, visitorTurn: options.visitorTurn,
     applicationOwnsReply: () => structuredStep, task: options.task })
   let gatheringDone: (() => void) | undefined
@@ -106,10 +107,13 @@ export function createLiveSession(options: LiveOptions) {
     if (!ready || closed || !options.studio) return
     structuredStep = ['name', 'confirm', 'question', 'reveal'].includes(phase)
     const update = skippedQuestion ? LIVE_PROMPTS.studioTimeout.replace('{{guidance}}', () => guidance) : guidance
-    context(update)
+    // Guidance is application state. Requiring a tool before the visitor
+    // replies can turn the opening or a reaction into a fabricated answer.
+    waitingForGuest = structuredStep
     try {
       send({ type: 'session.update', session: { delegation: { type: 'responses',
-        responses: { instructions: prompts.backendInstructions + '\n\n' + update, tool_choice: structuredStep ? 'required' : 'auto' } } } })
+        responses: { instructions: prompts.backendInstructions + '\n\n' + update, tool_choice: structuredStep ? 'none' : 'auto' } } } })
+      context(update)
       // Timeouts and image arrivals have no corresponding tool result. Put
       // these after the obsolete step in history without requesting a turn.
       if (skippedQuestion || phase === 'reveal') send({ type: 'response.item.create', item: {
@@ -117,10 +121,19 @@ export function createLiveSession(options: LiveOptions) {
       } })
     } catch { options.report('live_context_failed') }
   }
+  function armStudioReply() {
+    if (!waitingForGuest || !ready || closed || !options.listen()) return
+    try {
+      send({ type: 'session.update', session: { delegation: { type: 'responses',
+        responses: { tool_choice: 'required' } } } })
+      waitingForGuest = false
+    } catch { options.report('live_context_failed') }
+  }
   // Live can treat a short confirmation as a backchannel. Give its normal
   // delegation the first opportunity, then queue the actual final words once.
   function studioReply(text: string, current: () => boolean) {
-    if (!options.studio || closed || !ready || !text.trim()) return
+    if (!options.studio || closed || !ready || !text.trim() || !current()) return
+    armStudioReply()
     clearTimeout(replyTimer)
     replyTimer = setTimeout(() => {
       if (!closed && options.listen() && delegation.requestReply(text, current)) {
@@ -272,7 +285,7 @@ export function createLiveSession(options: LiveOptions) {
   }
   return { connect, replaceTrack, close, sync, context, studioStep, studioReply, interrupt, get speaking() { return speaking },
     beginLookup, endLookup,
-    visitorStarted() { clearTimeout(replyTimer); endLookup(); speechEnded = 0; acknowledged = false; silenced = false; sync() },
+    visitorStarted() { clearTimeout(replyTimer); endLookup(); speechEnded = 0; acknowledged = false; silenced = false; armStudioReply(); sync() },
     visitorStopped() { speechEnded = Date.now() },
     reset() { clearTimeout(replyTimer); delegation.reset(); interrupt(); sync() } }
 }
