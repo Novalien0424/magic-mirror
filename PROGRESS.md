@@ -2,7 +2,8 @@
 
 ## Current delivery
 
-The voice-level fix is in `9668a7d` and the portrait flow is in `732ead2`.
+The direct photo and camera paths and Studio shutdown fix are in `832f602`.
+The earlier voice-level fix is in `9668a7d` and the wish flow is in `732ead2`.
 The canonical Mac checkout is `/Users/novalien0424/magic-mirror` on
 `field/macmini-deploy`. See the [field checks](docs/testing/wake-and-playback-2026-12-27.md)
 and [previous handoff](docs/archive/progress-before-wish-flow-2026-12-27.md).
@@ -19,25 +20,33 @@ and [previous handoff](docs/archive/progress-before-wish-flow-2026-12-27.md).
   the portrait directly. A text-free shimmer surrounds the live avatar until
   the picture loads. Camera frames stay in RAM and the selected still goes to
   OpenAI for the requested transformation. Give guests notice before entry.
-  Conversation and Studio retain their existing permission flows.
+- Mirror Chat uses one fresh still for a visual question or a requested
+  likeness. Studio attaches or replaces a guest-requested photo while
+  preserving the question. All modes skip the camera approval screen,
+  verbal permission exchange and countdown. Private memory still requires
+  verbal identity confirmation. See [visual checks](docs/testing/wake-and-playback-2026-12-27.md#direct-visual-requests-across-modes).
 - In an active Magic visit, 進入工程模式 shows framing above the portrait.
   退出工程模式 returns to the artwork. Ending a visit clears the preview.
   The production preview has no save function.
-- `npm run test:review` now runs 39 focused suites. Profiles and both
+- `npm run test:review` now runs 43 focused suites. Profiles and both
   operator loops passed on the Mac. Automatic device routing through Airfoil
   was present during loop playback. No synchronization settings changed.
 
 ## QA and runtime
 
-Both typechecks, 960 focused tests and 3,353 full-suite tests passed.
+Both typechecks, 1,159 focused tests and 3,356 full-suite tests passed.
 The full run included native replay and Electron smoke and skipped ten opt-in tests.
 Three Chromium mic openings verified unmuted Jabra call output at 79.91%.
-Earlier real API tests covered a direct transformation, the
-classic question, Mandarin and English conversation, Studio silence and spoken Engineer entry and exit.
-Both portraits passed with one wish, one edit and no on-screen text.
+The Live camera and portrait checks each passed with one request and one
+capture. The Studio test found a connection race during Disconnect.
+After the fix a fresh visit attached two successive references, accepted
+the next answer and closed cleanly. The direct video test ran to completion
+from one Mandarin request. Magic Mirror displayed a text-free portrait from
+one wish. Earlier checks covered the classic question, bilingual dialogue,
+Studio silence and spoken Engineer entry and exit.
 The new wake checks require a complete opening and visible mouth movement.
 
-At 17:12 Taipei the production app and isolated QA jobs were unloaded.
+At 17:38 Taipei the production app and isolated QA jobs were unloaded.
 The TV went to standby after STOP. The build fingerprint, four native helper
 signatures and LaunchAgent plist matched. Airfoil retained four connected
 outputs and the calibrated Jabra, A1 and Edifier levels were restored.

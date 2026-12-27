@@ -151,3 +151,64 @@ They were restored to 50% and verified alongside A1 at 60% and Jabra at
 79.91%. All four Airfoil outputs were connected. The production rebuild,
 build fingerprint, native signatures and installed LaunchAgent checks
 passed. The app remained stopped after QA.
+
+## Direct visual requests across modes
+
+The December 27 update in `832f602` removes the spoken approval turn,
+confirmation panel, reply tickets and capture countdown. A visual question
+uses a single fresh frame. A requested likeness in Mirror Chat starts a
+photo-based image directly. Studio attaches or replaces a requested
+reference without answering its current question. Magic Mirror still
+selects a compatible frame for each wish. The operator should explain
+image processing before guests enter. No video recorder was added.
+
+The camera queue shares concurrent previews or diagnostic checks of the
+same kind. Each still has its own place in the queue. The app checks that
+the request is current before opening the camera and again before using
+a result. Camera questions also require an unexpired, single-use ID for
+the active session. Closing, changing mode or cancelling revokes it. The
+renderer drops duplicate requests within a visitor turn and skips an
+answer that has become stale. Studio resumes listening from the attachment
+result even if the renderer misses the completion event.
+
+The isolated Mac LaunchAgent used the published Raven, real voice services,
+synthetic speech and generated camera fixtures. Hardware playback was
+muted. Results describe observed calls, application state and digital
+playback. They do not assess physical camera quality or every possible
+wording from the speech model.
+
+- `live_camera` at 17:27 Taipei passed. One tool request delivered a frame
+  and a spoken answer identified both fixture colors.
+- `live_chat_photo` at 17:30 passed. One request and one capture produced
+  a displayed portrait with a spoken reveal.
+- The first `live_studio_photo` at 17:28 attached a photo and retake and
+  recorded the following answer. The run exited 2 during Disconnect. The
+  connection guard tripped and zero close acknowledgements were observed.
+  Two tests reproduced a second Live connection attempt on session end or
+  replacement. Both pass after limiting the return to Chat to in-visit
+  exits. The existing in-visit exit case also passed.
+- The 17:32 Studio rerun passed. The same question stayed open through
+  both attachments. One answer advanced the visit. Disconnect returned
+  to Dormant with one Live close acknowledgement, both transports
+  released and no connection guard intervention.
+- `live_youtube_zh` at 17:34 passed. One Mandarin request selected an
+  actual search result and the video played to completion. There was no
+  second visitor turn.
+- `live_astronaut` at 17:34 passed with one wish, one portrait call,
+  a best-frame selection, a visible shimmer and a text-free 1024 × 1536
+  reveal. Both transports closed cleanly.
+
+The initial typecheck of the new prompt test found that the test assigned
+Magic mode to a publishable experience. It now applies the mode to the
+session as production does. Both TypeScript projects passed. The 43-file
+focused run passed 1,159 tests before the two shutdown regressions were
+added. The complete run includes those additional tests.
+
+The full suite passed 3,356 tests in 243 files with native wake replay
+and Electron smoke enabled. Ten opt-in tests in nine files were skipped.
+The production rebuild and fingerprint, four signed helpers and installed
+LaunchAgent matched. The QA restore left the Airfoil local feed at zero
+and both Edifiers at 1%. Restoring and reading back all four connections
+confirmed the local and A1 feeds at unity and both Edifiers at 50%.
+Hardware output measured 79.91% on Jabra and 60% on A1, with Jabra input
+unchanged at 57.14%. At 17:38 Taipei the app and QA jobs were stopped.
