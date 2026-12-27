@@ -56,6 +56,7 @@ export const REALTIME_METADATA_REASONS = Object.freeze([
   'media_selection_required',
   'camera_result_stale',
   'camera_image_send_failed',
+  'camera_capture_unavailable',
   'memory_brief_oversized',
   'memory_brief_unacknowledged',
   'memory_brief_installed',
@@ -112,7 +113,6 @@ export const REALTIME_METADATA_REASONS = Object.freeze([
   'image_event_stale',
   'image_reveal_failed',
   'image_state_update_failed',
-  'image_consent_early_reply',
   'realtime_tool_not_found',
 ] as const)
 

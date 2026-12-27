@@ -33,7 +33,7 @@ function continuous(previous: CameraSnapshot, current: CameraSnapshot) {
 /** Short, visit-local rolling selection. A fresh still at the wish anchors the subject.
  * Stop sampling during generation. A later wish always starts with a fresh frame. */
 export function magicPortraitPicker(input: {
-  capture(): Promise<CameraSnapshot | null>
+  capture(isCurrent: () => boolean): Promise<CameraSnapshot | null>
   active(owner: StudioIdentity): boolean
   score(frame: CameraSnapshot): number | null
   report(reason: string): void
@@ -44,12 +44,12 @@ export function magicPortraitPicker(input: {
     if (visit) visit.recent.length = 0
     visit = undefined
   }
-  const sample = async (owner: StudioIdentity): Promise<Sample | null> => {
-    if (!input.active(owner)) return null
+  const sample = async (current: () => boolean): Promise<Sample | null> => {
+    if (!current()) return null
     const at = Date.now()
     try {
-      const frame = await input.capture()
-      if (!frame || !input.active(owner) || Date.now() - at > 2500) return null
+      const frame = await input.capture(current)
+      if (!frame || !current() || Date.now() - at > 2500) return null
       const score = input.score(frame)
       return score === null ? null : { frame, score, at }
     } catch { input.report('image_sample_failed'); return null }
@@ -63,7 +63,7 @@ export function magicPortraitPicker(input: {
     const tick = async () => {
       if (visit !== v || v.taken) return
       if (!input.active(owner)) return reset()
-      const next = await sample(owner)
+      const next = await sample(() => visit === v && !v.taken && input.active(owner))
       if (visit !== v || v.taken) return
       if (!input.active(owner)) return reset()
       if (!next || next.frame.faceCount !== 1) v.recent.length = 0
@@ -75,23 +75,24 @@ export function magicPortraitPicker(input: {
     }
     v.timer = setTimeout(tick, 400)
   }
-  const take = async (owner: StudioIdentity) => {
-    if (!input.active(owner)) return null
+  const take = async (owner: StudioIdentity, isCurrent = () => true) => {
+    if (!isCurrent() || !input.active(owner)) return null
     sync(owner)
     const v = visit
     if (!v) return null
     v.taken = true
     clearTimeout(v.timer)
-    let latest = await sample(owner)
-    if (visit !== v || !input.active(owner)) return null
+    const current = () => visit === v && isCurrent() && input.active(owner)
     const recent = v.recent.splice(0)
+    let latest = await sample(current)
+    if (!current()) return null
     if (!latest) return null
     // Subsequent wishes and very early requests have no warm samples. Compare
     // two consecutive fresh frames without resuming polling behind the artwork.
     if (!recent.length && latest.frame.faceCount === 1) {
       recent.push(latest)
-      latest = await sample(owner)
-      if (!latest || visit !== v || !input.active(owner)) return null
+      latest = await sample(current)
+      if (!latest || !current()) return null
     }
     const anchor = latest.frame
     const compatible = recent.filter(s => Date.now() - s.at < 4200 && continuous(s.frame, anchor))

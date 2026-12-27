@@ -4,7 +4,7 @@ import { parseDanceFrame } from '../shared/dance-floor'
 import { parseAvatarSessionSettings } from '../shared/avatar-prompt'
 import { parseMediaSkillRequest, parseMediaSkillResult } from '../shared/media-skill'
 import { parseStudioEventIdentity, parseStudioReply, parseStudioRequest, parseStudioSessionEvent, parseStudioView, STUDIO_MIRROR_CHANNEL } from '../shared/portrait-studio'
-import { IMAGE_SKILL_CHANNEL, parseImageSkillEvent, parseImageSkillReply, parseImageSkillRequest, parseImageSkillView } from '../shared/image-skill'
+import { IMAGE_SKILL_CHANNEL, isImageSkillId, parseImageSkillEvent, parseImageSkillReply, parseImageSkillRequest, parseImageSkillView } from '../shared/image-skill'
 import { parseMediaDiscoveryRequest, parseMediaDiscoveryReply } from '../shared/media-discovery'
 import { parseYoutubeSearchRequest, parseYoutubeSearchReply } from '../shared/youtube-search'
 import { parseAvatarModelReference } from '../shared/avatar-profiles'
@@ -589,12 +589,12 @@ const bridge: MirrorBridge = {
     ipcRenderer.send(BOUNDARY_FAILED_CHANNEL)
   },
 
-  async captureCamera(identity) {
-    if (!identity || typeof identity.realtimeSessionId !== 'string'
+  async captureCamera(identity, runId) {
+    if (!isImageSkillId(runId) || !identity || typeof identity.realtimeSessionId !== 'string'
       || !Number.isSafeInteger(identity.sessionGeneration) || identity.sessionGeneration <= 0) return null
     const frame: unknown = await ipcRenderer.invoke('mirror:capture-camera', {
       realtimeSessionId: identity.realtimeSessionId, sessionGeneration: identity.sessionGeneration,
-    })
+    }, runId)
     return isCameraSnapshot(frame) ? frame : null
   },
 

@@ -47,6 +47,9 @@ model/effort and device route; comparisons never publish settings.
 | `phonetic_media` | Mandarin sound-alike title → correct local playback; ambiguous versions → clarification → chosen version. Synthetic audio/real providers; does not prove human recognition or force a particular ASR spelling. |
 | `additional_capabilities` | WebGL context recreation, folder playback, image grounding, interruption. |
 | `portrait_studio` | Synthetic visitor, real Realtime/image providers; `--studio-story` selects the story. `--studio-name-only` checks name correction/confirmation and name input after restart, without painting; combine with `--physical` for actual Jabra capture. Sender-track readiness does not establish recognition. Picture/reply checks do not prove human name, wake or printing acceptance. |
+| `live_camera` | A synthetic camera question reaches the Live tool and one still produces a spoken answer naming both fixture colors. |
+| `live_chat_photo` | One photo request reaches the image service and the resulting picture displays with a spoken reveal. |
+| `live_studio_photo` | A synthetic guest requests a reference and retake, then answers the same question. The run ends before painting. |
 | `camera_native` | Native fresh snapshots, targeted USB reset, sustained recovery. |
 | `camera_delivery` | Same signed helper/LaunchAgent, image processing bypassed; 60 seconds of advancing-source-timestamp receipts, zero resets/restarts. Throttled receipts are not FPS. |
 | `camera_availability` | `--camera-case` selects an allowlisted native format experiment; `--camera-check screen\|stable\|cycles` measures native sample cadence or RAM-only decoded snapshots with serialized acquire/release. Metadata-only evidence; no video encoding, identity accuracy or days-long acceptance. Criteria: [camera availability](../../../../docs/testing/camera-availability-qa-2026-10-18.md). |

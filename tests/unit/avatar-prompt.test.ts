@@ -1,10 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import { buildAvatarPrompt, buildStudioCommentPrompt, buildStudioPrompt, avatarSessionSettings, avatarRealtimeTools, parseAvatarSessionSettings } from '../../src/shared/avatar-prompt'
+import { livePrompts } from '../../src/shared/live-prompts'
+import { IMAGE_SKILL } from '../../src/shared/image-skill'
+import { studioToolSpecs, buildAvatarPrompt, buildStudioCommentPrompt, buildStudioPrompt, avatarSessionSettings, avatarRealtimeTools, parseAvatarSessionSettings } from '../../src/shared/avatar-prompt'
 import { defaultExperience, sessionExperience } from '../../src/shared/portrait-studio'
 import { readFileSync } from 'node:fs'
 import type { MirrorConfig } from '../../src/shared/types'
 
 describe('effective avatar prompt', () => {
+  it('routes visual requests directly across both voice paths without a second approval turn', () => {
+    const avatar = { name: 'Raven', personality: 'Welcoming.', speakingStyle: 'Calm.', wakeGreeting: '', sleepFarewell: '' }
+    const magic = { ...avatar, experience: { ...sessionExperience(defaultExperience()), defaultMode: 'magic' as const } }
+    const chat = livePrompts(avatar)
+    const studio = livePrompts(avatar, studioToolSpecs(avatar), true)
+    const mirror = livePrompts(magic)
+    for (const mode of [chat, studio, mirror]) {
+      expect(mode.instructions).toContain('without asking for permission or confirmation')
+      expect(JSON.stringify(mode)).not.toMatch(/requests? permission|asks? permission|permission question|fresh application-owned photo permission|image_consent_pending/i)
+    }
+    expect(chat.backendInstructions).toContain('For “draw me” use photo directly')
+    expect(chat.backendInstructions).toContain('only after the frame arrives')
+    expect(studio.backendInstructions).toContain('Keep listening for the answer')
+    expect(mirror.instructions).toContain('The wish starts the transformation')
+    for (const field of ['approval', 'denial', 'cameraConsent', 'cameraScreen', 'consentTimeoutMs', 'countdownMs']) {
+      expect(IMAGE_SKILL).not.toHaveProperty(field)
+    }
+  })
   it('gives comments the chosen character and delivery without ordinary conversation length or tool instructions', () => {
     const experience = defaultExperience()
     experience.studio.character = 'An ancient guardian.'

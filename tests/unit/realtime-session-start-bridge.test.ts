@@ -230,7 +230,7 @@ type MirrorBridgeLike = {
   openLiveSession(offer: LiveSessionOffer): Promise<unknown>
   requestRealtimeClientSecret(): Promise<unknown>
   reportRealtimeMetadata(report: unknown): void
-  captureCamera(identity: { realtimeSessionId: string; sessionGeneration: number }): Promise<unknown>
+  captureCamera(identity: { realtimeSessionId: string; sessionGeneration: number }, runId: string): Promise<unknown>
 }
 
 let mirrorBridgePromise: Promise<MirrorBridgeLike> | null = null
@@ -263,13 +263,15 @@ describe('P1-U7 C2 atomic session-start bridge', () => {
     }
     const fullHD = frame()
     electronHarness.invoke.mockClear()
+    for (const invalid of ['', 'bad/id', 'x'.repeat(129)]) expect(await bridge.captureCamera(identity, invalid)).toBeNull()
+    expect(electronHarness.invoke).not.toHaveBeenCalled()
     electronHarness.invoke.mockResolvedValueOnce(fullHD)
-    expect(await bridge.captureCamera(identity) === fullHD).toBe(true)
-    expect(electronHarness.invoke).toHaveBeenCalledExactlyOnceWith('mirror:capture-camera', identity)
+    expect(await bridge.captureCamera(identity, 'fresh-1') === fullHD).toBe(true)
+    expect(electronHarness.invoke).toHaveBeenCalledExactlyOnceWith('mirror:capture-camera', identity, 'fresh-1')
     for (const invalid of [frame(CAMERA_SNAPSHOT_MAX_JPEG_BYTES + 1), { ...fullHD, height: 1081 },
       { ...fullHD, dataUrl: 'data:image/jpeg;base64,/9j/AAAA' }, { ...fullHD, unexpected: true }]) {
       electronHarness.invoke.mockResolvedValueOnce(invalid)
-      expect(await bridge.captureCamera(identity)).toBeNull()
+      expect(await bridge.captureCamera(identity, 'fresh-1')).toBeNull()
     }
   })
 

@@ -36,16 +36,16 @@ describe('Magic Mirror portrait display', () => {
     expect(html).not.toMatch(/<(?:p|button)\b|role="status"/)
   })
 
-  it.each(['consent', 'countdown', 'capturing', 'failed'] as const)('stays clear during a %s view', phase => {
-    expect(render({ ...portrait, phase })).toBe('')
+  it('stays clear when the portrait fails', () => {
+    expect(render({ ...portrait, phase: 'failed' })).toBe('')
   })
 
-  it('preserves the ordinary camera permission screen and cancel button', () => {
-    const html = render({ ...portrait, magic: undefined, phase: 'consent', target: 'camera' })
-    expect(html).toContain(IMAGE_SKILL.cameraScreen.en)
-    expect(html).toContain(IMAGE_SKILL.cameraConsent.en)
+  it('shows only progress and a cancel button while painting in conversation', () => {
+    const html = render({ ...portrait, magic: undefined })
+    expect(html).toContain(IMAGE_SKILL.screen.en.painting)
     expect(html).toContain('<button type="button">')
     expect(html).not.toContain('data-magic')
+    expect(html.match(/<p\b/g)).toHaveLength(1)
   })
 
   it('accepts the Magic Mirror marker only on a supported portrait phase', () => {

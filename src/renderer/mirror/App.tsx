@@ -506,7 +506,7 @@ function createMirrorRealtimeRuntimeOwner(
     onMediaRequest: (request, identity) => bridge.requestMedia(request, identity),
     onFindMedia: bridge.findMedia,
     onSearchYoutube: bridge.searchYoutube,
-    onCameraCapture: identity => bridge.captureCamera(identity),
+    onCameraCapture: (identity, runId) => bridge.captureCamera(identity, runId),
     onDeveloperMode: (enabled, identity, transcript) => {
       const active = () => {
         const current = owner.getSnapshot()

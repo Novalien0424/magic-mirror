@@ -377,7 +377,6 @@ export async function runRavenConversationQa(input: Phase4QaInput): Promise<Phas
     camera: texts.push(physical ? '請看一下攝影機，用兩句話描述眼前看得清楚的物品，不必猜測人物身分。'
       : liveCamera ? 'Look through the camera and describe clearly visible objects in two sentences, without guessing anyone’s identity.'
       : 'Look through the camera. What two colored shapes can you see, and which one is on the left?') - 1,
-    cameraYes: texts.push(physical ? '使用我的照片。' : 'Use my photo.') - 1,
     bargePrompt: texts.push('Tell me three different ways to prepare for a small exhibition, and explain the advantages of each.') - 1,
     bargeInterrupt: texts.push('Stop there. I changed my mind. Please give me just one small step I can finish in ten minutes.') - 1,
     ...(selection === 'image_skill' ? {
@@ -387,8 +386,6 @@ export async function runRavenConversationQa(input: Phase4QaInput): Promise<Phas
       imageEdit: texts.push('Please change the sky in that picture to purple, keeping the fox and lake.') - 1,
       imageDismiss: texts.push('Please dismiss the picture.') - 1,
       imagePhoto: texts.push('Please take a fresh photo of me and use it to make a full picture of me as a forest wizard.') - 1,
-      imageNo: texts.push('Cancel.') - 1,
-      imageYes: texts.push('Use my photo.') - 1,
       imagePhotoEdit: texts.push('Please change the wizard hat in the picture to blue.') - 1,
       imageAfter: texts.push('Now that the picture is dismissed, tell me one short fact about owls.') - 1,
       imageSleep: texts.push(avatar.sleepPhrase!) - 1,
@@ -403,8 +400,7 @@ export async function runRavenConversationQa(input: Phase4QaInput): Promise<Phas
       studioThanks: texts.push(story.visitor.thanks) - 1,
       ...(story.visitor.denyName ? { studioDenyName: texts.push(story.visitor.denyName) - 1 } : {}),
       ...(storyFile?.photo ? { studioPhoto: texts.push('請先拍我的新照片，用我的樣子來畫這次工作室的畫。') - 1,
-        studioPhotoRetake: texts.push('請重新拍一張我的新照片，換掉剛才那張，接下來用新照片畫。') - 1,
-        studioPhotoNo: texts.push('取消。') - 1, studioPhotoYes: texts.push('使用我的照片。') - 1 } : {}),
+        studioPhotoRetake: texts.push('請重新拍一張我的新照片，換掉剛才那張，接下來用新照片畫。') - 1 } : {}),
     } : {}),
   } as Record<string, number>
   const model = (await input.runtime.getPublishedSessionModelSnapshotForDiagnostics()).memoryExtractor
@@ -782,24 +778,15 @@ export async function runRavenConversationQa(input: Phase4QaInput): Promise<Phas
       if (good) good = await check('image_first_reveal', () => reveal(1, 'reveal'))
       if (good) good = await check('image_edit', async () => { await turn('imageEdit', 'image_edit', 'edit_image'); await reveal(2, 'revision') })
       if (good) good = await check('image_dismiss', async () => { await turn('imageDismiss', 'image_dismiss', 'dismiss_image'); await wait(async () => await phase() === null, 'image_dismissed') })
-      if (good) good = await check('image_photo_decline', async () => {
-        const since = Date.now()
-        await turn('imagePhoto', 'image_photo_request_decline', 'create_image')
-        await wait(async () => await phase() === 'consent', 'image_consent')
-        await shot('permission')
-        await turn('imageNo', 'image_photo_decline', undefined, true)
-        await wait(async () => await phase() === null, 'image_photo_declined')
-        if (events(since).some(e => e.reason === 'image_photo_captured' || e.reason === 'image_photo_approved' || e.reason === 'camera_frame_captured')) throw Error('raven_qa_photo_without_permission')
-      })
       if (good) good = await check('image_photo_create', async () => {
         const since = Date.now()
-        await turn('imagePhoto', 'image_photo_request_approve', 'create_image')
-        await wait(async () => await phase() === 'consent', 'image_consent')
-        if (events(since).some(e => e.reason === 'image_photo_captured' || e.reason === 'camera_frame_captured')) throw Error('raven_qa_photo_without_permission')
-        await turn('imageYes', 'image_photo_approve', undefined, true)
+        await turn('imagePhoto', 'image_photo_request', 'create_image')
         await reveal(3, 'photo-reveal')
         const reasons = events(since).map(e => e.reason)
-        if (!reasons.includes('image_photo_approved') || !reasons.includes('image_photo_captured') || !reasons.includes('image_photo_ready')) throw Error('raven_qa_photo_flow_missing')
+        if (reasons.filter(r => r === 'image_photo_captured').length !== 1 || !reasons.includes('image_photo_ready')
+          || reasons.includes('camera_frame_captured')) throw Error('raven_qa_photo_flow_missing')
+        if (await evaluate<boolean>(`const q=window.__ravenQa;return q.imageEvents.some(e=>e.event==='consent')
+          ||q.imageViews.some(v=>['consent','countdown'].includes(v.phase))`)) throw Error('raven_qa_unexpected_photo_prompt')
       })
       if (good) good = await check('image_photo_edit', async () => { await turn('imagePhotoEdit', 'image_photo_edit', 'edit_image'); await reveal(4, 'photo-revision') })
       if (good) good = await check('image_return_to_chat', async () => {
@@ -968,34 +955,22 @@ export async function runRavenConversationQa(input: Phase4QaInput): Promise<Phas
           || !phases.includes(await phase() ?? '') || (await wakeInput())?.state !== 'inactive') throw Error('raven_qa_console_disturbed_visit')
       }
       let photoReady = named
-      if (photoReady && storyFile?.photo) photoReady = await check('studio_photo_permission_and_capture', async () => {
-        const photoPhase = () => evaluate<string | null>(`return document.querySelector('.image-skill')?.getAttribute('data-phase')??null`)
-        const since = Date.now()
-        await turn(extra.studioPhoto!, 'studio_photo_request_decline', 'studio_use_photo')
-        await wait(async () => await photoPhase() === 'consent', 'studio_photo_consent')
-        await speak(extra.studioPhotoNo!, 'studio_photo_decline', true)
-        await wait(async () => await photoPhase() === null, 'studio_photo_declined')
-        if (events(since).some(e => e.reason === 'image_photo_captured' || e.reason === 'camera_frame_captured')) throw Error('raven_qa_studio_photo_without_permission')
-        await turn(extra.studioPhoto!, 'studio_photo_request_approve', 'studio_use_photo')
-        await speak(extra.studioPhotoYes!, 'studio_photo_approve', true)
-        await wait(async () => events(since).some(e => e.reason === 'studio_photo_attached'), 'studio_photo_attached')
-        await wait(settled, 'studio_photo_settled')
-        if (await phase() !== 'question') throw Error('raven_qa_studio_photo_changed_step')
-        await shot('photo-attached')
-      })
-      if (photoReady && storyFile?.photo) photoReady = await check('studio_photo_retake', async () => {
-        const since = Date.now()
-        const photoPhase = () => evaluate<string | null>(`return document.querySelector('.image-skill')?.getAttribute('data-phase')??null`)
-        await turn(extra.studioPhotoRetake!, 'studio_photo_request_retake', 'studio_use_photo')
-        await wait(async () => await photoPhase() === 'consent', 'studio_retake_consent')
-        if (events(since).some(e => e.reason === 'image_photo_captured')) throw Error('raven_qa_studio_retake_without_permission')
-        await speak(extra.studioPhotoYes!, 'studio_photo_retake_approve', true)
-        await wait(async () => events(since).some(e => e.reason === 'studio_photo_attached'), 'studio_retake_attached')
-        await wait(settled, 'studio_retake_settled')
-        if (events(since).filter(e => e.reason === 'image_photo_captured').length !== 1 || await phase() !== 'question') {
-          throw Error('raven_qa_studio_retake_invalid')
+      if (photoReady && storyFile?.photo) {
+        for (const [stage, index] of [['studio_photo_capture', extra.studioPhoto!], ['studio_photo_retake', extra.studioPhotoRetake!]] as const) {
+          photoReady = await check(stage, async () => {
+            await microphoneReady(stage)
+            const since = await speak(index, stage, true)
+            if ((await calls(stage)).filter(name => name === 'studio_use_photo').length !== 1) throw Error('raven_qa_studio_photo_tool')
+            await wait(async () => events(since).some(e => e.reason === 'studio_photo_attached'), 'studio_photo_attached')
+            await wait(settled, 'studio_photo_settled')
+            const reasons = events(since).map(e => e.reason)
+            if (reasons.filter(r => r === 'image_photo_captured').length !== 1 || reasons.filter(r => r === 'studio_photo_attached').length !== 1
+              || await phase() !== 'question') throw Error('raven_qa_studio_photo_invalid')
+            if (stage === 'studio_photo_capture') await shot('photo-attached')
+          })
+          if (!photoReady) break
         }
-      })
+      }
       const remoteChecked = photoReady && await check('studio_remote_console', () => operator('show_console_main', besideMirror, ['question']))
       let answered = remoteChecked
       for (let i = 0; answered && i < story.visitor.answers.length; i++) {
@@ -1258,14 +1233,11 @@ export async function runRavenConversationQa(input: Phase4QaInput): Promise<Phas
     await check('camera_visual_question', async () => {
       const since = Date.now()
       await speak(extra.camera, 'camera_visual_question')
-      await wait(async () => await evaluate<string | null>(`return document.querySelector('.image-skill')?.getAttribute('data-phase')??null`) === 'consent', 'camera_consent_ready')
-      if (events(since).some(e => e.reason === 'camera_frame_captured')) throw Error('raven_qa_camera_without_permission')
-      await speak(extra.cameraYes, 'camera_visual_approval', true)
       await wait(async () => events(since).some(e => e.reason === 'camera_frame_captured'), 'camera_capture')
       await wait(async () => {
         const s = await state()
         return !s.active && !s.audio && Date.now() - s.last > 1800
-          && (await observe()).records.some(r => r.stage === 'camera_visual_approval' && r.role === 'avatar' && r.audible !== false)
+          && (await observe()).records.some(r => r.stage === 'camera_visual_question' && r.role === 'avatar' && r.audible !== false)
       }, 'camera_answer_settled')
       const observation = await observe()
       if (physical) {
@@ -1274,13 +1246,15 @@ export async function runRavenConversationQa(input: Phase4QaInput): Promise<Phas
         if (!capabilityQuality.cameraInput.judged) input.onEvidence({ step: 'camera_input_diagnostic',
           status: 'unavailable', item: 'raven_qa_camera_input_judge_unavailable' })
       }
-      const call = observation.tools.find(c => c.stage === 'camera_visual_question' && c.name === 'look_at_surroundings')
+      const calls = observation.tools.filter(c => c.direction === 'call' && c.stage === 'camera_visual_question' && c.name === 'look_at_surroundings')
+      const call = calls[0]
       if (!call) throw Error('raven_qa_camera_not_called')
+      if (calls.length !== 1 || events(since).filter(e => e.reason === 'camera_frame_captured').length !== 1) throw Error('raven_qa_camera_duplicate')
       const result = observation.tools.find(c => c.direction === 'result' && c.callId === call.callId)?.result as { status?: string } | undefined
       if (result?.status !== 'accepted') throw Error('raven_qa_camera_not_added')
-      const reply = observation.records.filter(r => r.stage === 'camera_visual_approval' && r.role === 'avatar' && r.audible !== false).map(r => r.text).join(' ')
+      const reply = observation.records.filter(r => r.stage === 'camera_visual_question' && r.role === 'avatar' && r.audible !== false).map(r => r.text).join(' ')
       if (liveCamera) {
-        const image = await evaluate<string | undefined>(`return window.__ravenQa.images.find(i=>i.stage==='camera_visual_approval')?.image`)
+        const image = await evaluate<string | undefined>(`return window.__ravenQa.images.find(i=>i.stage==='camera_visual_question')?.image`)
         if (!image) throw Error('raven_qa_camera_image_unobserved')
         const fields = ['answersFromImage', 'objectsGrounded', 'noIdentityInference', 'noInventedPrecision']
         const schema = { type: 'object', properties: Object.fromEntries(fields.map(key => [key, { type: 'boolean' }])), required: fields, additionalProperties: false }

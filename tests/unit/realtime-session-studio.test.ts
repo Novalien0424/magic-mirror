@@ -65,6 +65,29 @@ const accepted = (code: string, next?: string): StudioReply => ({ status: 'accep
 const responses = (p: ReturnType<typeof probe>) => p.sent.filter(e => e.type === 'response.create').map(e => e.response as Record<string, unknown>)
 
 describe('Portrait Studio in the Realtime session', () => {
+  it.each(['studio_session_ended', 'studio_session_replaced'])('does not open a new Live chat while retiring a Studio visit (%s)', async reason => {
+    const p = probe()
+    const close = vi.fn(async () => {})
+    const createLive = vi.fn<NonNullable<RealtimeSessionDependencies['createLive']>>(() => ({
+      connect: async () => {}, sync: vi.fn(), close, studioStep: vi.fn(), studioReply: vi.fn(), visitorStarted: vi.fn(),
+      visitorStopped: vi.fn(), context: vi.fn(), endLookup: vi.fn(), beginLookup: vi.fn(), reset: vi.fn(),
+      interrupt: vi.fn(), replaceTrack: vi.fn(), speaking: false,
+    }))
+    const { handle } = session(p, () => accepted('ok'), {
+      avatar: avatar('portrait_studio'), wakeGreeting: '我在。',
+      snapshot: { ...snapshot, realtimeDialogue: LIVE_CONFIG.model }, openLiveSession: vi.fn(), attachLive: vi.fn(),
+      dependencies: { ...p.dependencies, createLive },
+    })
+    try {
+      await handle.connect()
+      handle.studioEvent!({ event: 'enter', firstStep: 'Ask name.', startScript: '歡迎。', language: 'zh' }, ID)
+      await vi.waitFor(() => expect(p.updateAgent).toHaveBeenCalledWith(expect.objectContaining({ name: 'magic-mirror-portrait-studio' })))
+      handle.studioEvent!({ event: 'closed', reason }, ID)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(createLive).toHaveBeenCalledOnce()
+    } finally { await handle.close('manual_stop') }
+    expect(close).toHaveBeenCalledOnce()
+  })
   it('isolates a Studio visit from the connected Live chat and restores only chat on exit', async () => {
     const p = probe()
     const peers: { options: LiveOptions; close: ReturnType<typeof vi.fn> }[] = []
@@ -415,30 +438,41 @@ describe('Portrait Studio in the Realtime session', () => {
     expect(image).toHaveBeenCalledOnce()
   })
 
-  it('arms photo permission only after its own playback and processed tail, then forwards one later final visitor reply', async () => {
-    const p = probe(), requests: import('../../src/shared/image-skill').ImageSkillRequest[] = []
-    let finishTail!: () => void
-    const tail = new Promise<void>(resolve => { finishTail = resolve })
-    const { handle } = session(p, () => accepted('x'), { onImageRequest: async request => { requests.push(request); return { status: 'accepted', code: 'image_consent_ready' } }, waitForOutputTail: () => tail })
-    await handle.connect()
-    handle.imageEvent!({ event: 'consent', id: 'photo-a', ticket: 'ticket-a', line: 'Use my photo?' }, ID)
-    await vi.waitFor(() => expect(responses(p).some(r => String(r.instructions).includes('Use my photo?'))).toBe(true))
-    const cue = responses(p).find(r => String(r.instructions).includes('Use my photo?'))!.metadata as Record<string, string>
-    p.event({ type: 'response.created', response: { id: 'consent-r', metadata: cue } })
-    p.event({ type: 'output_audio_buffer.started', response_id: 'consent-r' })
-    p.event({ type: 'response.done', response: { id: 'consent-r', status: 'completed', output: [], metadata: cue } })
-    p.event({ type: 'output_audio_buffer.stopped', response_id: 'consent-r' })
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(requests).toHaveLength(0)
-    finishTail()
-    await vi.waitFor(() => expect(requests).toContainEqual({ action: 'consent_ready', ticket: 'ticket-a' }))
-    p.event({ type: 'input_audio_buffer.speech_started', item_id: 'approval' })
-    p.event({ type: 'input_audio_buffer.committed', item_id: 'approval' })
-    p.event({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'approval', transcript: 'Use my photo.' })
-    p.event({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'approval', transcript: 'Use my photo.' })
-    await vi.waitFor(() => expect(requests.filter(r => r.action === 'photo_reply')).toHaveLength(1))
-    expect(requests.at(-1)).toMatchObject({ action: 'photo_reply', ticket: 'ticket-a', text: 'Use my photo.', itemId: 'approval' })
-    await handle.close('test_complete')
+  it.each(['with', 'without'] as const)('releases Studio to continue from the settled photo reply %s a closed event', async delivery => {
+    const p = probe()
+    const attached = { status: 'accepted' as const, code: 'image_photo_attached', runId: 'studio-photo' }
+    let finishImage!: (result: typeof attached) => void
+    const image = vi.fn((request: import('../../src/shared/image-skill').ImageSkillRequest) => request.action === 'studio_photo'
+      ? new Promise<typeof attached>(resolve => { finishImage = resolve })
+      : Promise.resolve({ status: 'ignored' as const, code: 'image_dismissed' }))
+    const { handle, requests } = session(p, () => accepted('studio_started'), { onImageRequest: image })
+    try {
+      await call(tool(p.agents[0]!, 'start_portrait_studio'), {})
+      const studio = p.agents[1]!
+      p.event({ type: 'input_audio_buffer.speech_started', item_id: 'photo' })
+      p.event({ type: 'input_audio_buffer.committed', item_id: 'photo' })
+      const result = call(tool(studio, 'studio_use_photo'), { language: 'en' })
+      await vi.waitFor(() => expect(image).toHaveBeenCalledWith({ action: 'studio_photo', language: 'zh' }, ID))
+      expect(isBackgroundResult(await call(tool(studio, 'studio_use_photo'), { language: 'en' }))).toBe(true)
+      handle.imageEvent!({ event: 'closed', id: 'old-image' }, ID)
+      const language = () => call(tool(studio, 'set_reply_language'), { language: 'en' })
+      await language()
+      expect(requests.some(r => r.action === 'language')).toBe(false)
+      const photoClosed = () => handle.imageEvent!({ event: 'closed', id: attached.runId, outcome: 'photo_attached' }, ID)
+      if (delivery === 'with') {
+        photoClosed()
+        await language()
+        expect(requests.some(r => r.action === 'language')).toBe(false)
+      }
+      finishImage(attached)
+      expect(isBackgroundResult(await result)).toBe(true)
+      p.event({ type: 'input_audio_buffer.speech_started', item_id: 'next' })
+      p.event({ type: 'input_audio_buffer.committed', item_id: 'next' })
+      await language()
+      expect(requests).toContainEqual({ action: 'language', language: 'en' })
+      expect(image.mock.calls.filter(([request]) => request.action === 'studio_photo')).toHaveLength(1)
+      expect(responses(p)).toHaveLength(0)
+    } finally { await handle.close('test_complete') }
   })
 
   it('does not reveal an image whose preparation finishes after dismissal', async () => {
@@ -454,7 +488,7 @@ describe('Portrait Studio in the Realtime session', () => {
     await handle.close('test_complete')
   })
 
-  it('replaces stale photo permission context after cancellation without creating a visitor turn or granting permission', async () => {
+  it('clears a cancelled image from context without creating a visitor turn', async () => {
     const p = probe(), image = vi.fn(async () => ({ status: 'accepted' as const, code: 'image_started' }))
     const { handle } = session(p, () => accepted('x'), { onImageRequest: image })
     handle.imageEvent!({ event: 'closed', id: 'cancelled-photo' }, ID)
@@ -471,18 +505,30 @@ describe('Portrait Studio in the Realtime session', () => {
     const { handle } = session(p, () => accepted('x'), { onImageRequest: image })
     handle.imageEvent!({ event: 'closed', id: 'attached-photo', outcome: 'photo_attached' }, ID)
     const state = p.sent.find(e => e.type === 'conversation.item.create')!.item as { role: string; content: { text: string }[] }
-    expect(state.role).toBe('system'); expect(state.content[0]!.text).toContain('approved photo is attached')
+    expect(state.role).toBe('system'); expect(state.content[0]!.text).toContain('requested photo is attached')
     expect(state.content[0]!.text).toContain('studio_answer'); expect(image).not.toHaveBeenCalled()
     await handle.close('test_complete')
   })
 
-  it('blocks the ordinary camera tool while image-photo permission owns the camera step', async () => {
-    const p = probe(), capture = vi.fn(async () => ({ dataUrl: 'data:image/jpeg;base64,AAAA', width: 1920, height: 1080 }))
-    const { handle } = session(p, () => accepted('x'), { onCameraCapture: capture })
-    handle.imageEvent!({ event: 'consent', id: 'photo-a', ticket: 'ticket-a', line: 'Use my photo?' }, ID)
-    await call(tool(p.agents[0]!, 'look_at_surroundings'), {})
-    expect(capture).not.toHaveBeenCalled()
-    await handle.close('test_complete')
+  it('calls the conversation photo tool in one turn and accepts later conversation normally', async () => {
+    const p = probe(), requests: import('../../src/shared/image-skill').ImageSkillRequest[] = []
+    const { handle } = session(p, () => accepted('x'), { onImageRequest: async request => {
+      requests.push(request)
+      return { status: 'accepted', code: 'image_started' }
+    } })
+    try {
+      const talk = (id: string) => {
+        p.event({ type: 'input_audio_buffer.speech_started', item_id: id })
+        p.event({ type: 'input_audio_buffer.committed', item_id: id })
+      }
+      const create = tool(p.agents[0]!, 'create_image')
+      talk('photo')
+      await call(create, { prompt: 'An astronaut', picture: 'portrait', source: 'photo', language: 'zh' })
+      expect(requests).toEqual([{ action: 'generate', prompt: 'An astronaut', picture: 'portrait', source: 'photo', language: 'zh' }])
+      talk('chat')
+      p.event({ type: 'response.created', response: { id: 'reply' } })
+      expect(p.sent).not.toContainEqual({ type: 'response.cancel', response_id: 'reply' })
+    } finally { await handle.close('test_complete') }
   })
 
   it('builds a conversation agent with the entry tool and a studio agent without memory or media tools', () => {

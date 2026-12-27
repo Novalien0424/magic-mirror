@@ -34,6 +34,19 @@ describe('Magic Mirror visit-local still selection', () => {
     expect(capture).toHaveBeenCalledTimes(4)
     expect(await picker.take(owner)).toEqual(frame('current'))
   })
+  it('abandons a cancelled wish mid-capture without taking a second frame or consuming a later wish', async () => {
+    const { picker, capture } = setup()
+    let current = true
+    let release!: (value: CameraSnapshot) => void
+    capture.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    const cancelled = picker.take(owner, () => current)
+    current = false
+    const next = picker.take(owner)
+    release(frame('stale'))
+    expect(await cancelled).toBeNull()
+    expect(await next).toEqual(frame('best'))
+    expect(capture).toHaveBeenCalledTimes(3)
+  })
   it('compares fresh frames on a second wish without reusing the first portrait', async () => {
     const { picker, capture, report } = setup()
     await vi.advanceTimersByTimeAsync(500)

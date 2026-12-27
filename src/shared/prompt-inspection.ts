@@ -87,7 +87,7 @@ export function inspectAvatarPrompts(avatar: AvatarProfile, actions: readonly Sc
       section('Audition tools and input', json({ tools: [], input: { turnDetection: null, transcription: null } }), 'src/renderer/realtime/realtime-session-adapter.ts')],
     Sources: [section(`Loaded catalog · ${prompts.version}`, json(prompts)),
       section(`Loaded tool catalog · ${REALTIME_TOOLS.version}`, json(REALTIME_TOOLS), REALTIME_TOOL_SOURCE),
-      section('Loaded shared image skill prompts and permission phrases', json(IMAGE_SKILL), IMAGE_SKILL_SOURCE),
+      section('Loaded shared image skill prompts', json(IMAGE_SKILL), IMAGE_SKILL_SOURCE),
       section(`Loaded Interactive Studio config · ${PORTRAIT_STUDIO.version}`, json(PORTRAIT_STUDIO), PORTRAIT_STUDIO_SOURCE),
       section(`Loaded memory helper prompts · ${MEMORY_PROMPTS.version}`, json(MEMORY_PROMPTS), MEMORY_PROMPT_SOURCE),
       section('Avatar variables', json(settings), profileSource)],

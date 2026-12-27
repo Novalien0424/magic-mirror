@@ -21,7 +21,7 @@ export function registerImageSkillIpc(deps: {
   magicMode?(identity: StudioIdentity): boolean
   enabled(identity: StudioIdentity): boolean
   quality(): Promise<StudioQuality>
-  capture(): Promise<CameraSnapshot | null>
+  capture(isCurrent: () => boolean): Promise<CameraSnapshot | null>
   dispatch(command: AvatarControlCommand): boolean
   report(reason: string): void
   activity(kind: 'started' | 'finished', id: string): void
@@ -65,10 +65,13 @@ export function registerImageSkillIpc(deps: {
   })
   const runtime = createImageSkillRuntime({
     ...(deps.magicMode ? { magic: { active: deps.magicMode, provider: createMagicImageProvider(),
-      capture: async (owner: StudioIdentity) => prepare(await picker.take(owner)) } } : {}),
+      capture: async (owner, isCurrent) => prepare(await picker.take(owner, isCurrent)) } } : {}),
     provider: deps.images.provider, usable: deps.images.usable, enabled: deps.enabled, quality: deps.quality,
     current: () => identity(deps.snapshot()), studioActive: deps.studio.active, studioCanUsePhoto: deps.studio.canUsePhoto, studioUsePhoto: deps.studio.usePhoto, studioClearPhoto: deps.studio.clearPhoto,
-    capture: async () => prepare(await deps.capture()),
+    capture: async isCurrent => {
+      const frame = await deps.capture(isCurrent)
+      return isCurrent() ? prepare(frame) : null
+    },
     dispatch: view => { if (!deps.dispatch({ type: 'image_view', view })) deps.report('image_view_delivery_failed') },
     event: (event, owner) => { if (!deps.dispatch({ type: 'image_event', event, identity: owner })) deps.report('image_event_delivery_failed') }, report: deps.report, activity: deps.activity })
   deps.subscribe?.(snapshot => {

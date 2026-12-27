@@ -26,12 +26,10 @@ function harness(frame: CameraSnapshot | null, enabled = true, magic = false) {
     } })
   const request = (value: ImageSkillRequest) => handler('mirror', { identity, request: value }) as Promise<ImageSkillReply>
   return { runtime, handler, request, capture, provider, report, events,
-    async approve() {
-      await request({ action: 'generate', prompt: 'A wizard portrait', source: 'photo', picture: 'portrait', language: 'en' })
-      const consent = events.find((event): event is Extract<ImageSkillEvent, { event: 'consent' }> => event.event === 'consent')!
-      await request({ action: 'consent_ready', ticket: consent.ticket })
-      await request({ action: 'photo_reply', ticket: consent.ticket, text: 'use my photo', itemId: 'final-yes' })
-      await vi.advanceTimersByTimeAsync(IMAGE_SKILL.countdownMs)
+    async takePhoto() {
+      expect(await request({ action: 'generate', prompt: 'A wizard portrait', source: 'photo', picture: 'portrait', language: 'en' }))
+        .toMatchObject({ status: 'accepted', code: 'image_started' })
+      await vi.advanceTimersByTimeAsync(0)
     } }
 }
 const photo = (): CameraSnapshot => ({ width: 1920, height: 1080, dataUrl: 'data:image/jpeg;base64,cGhvdG8=', faceCount: 1 })
@@ -49,7 +47,7 @@ describe('image IPC authorization and portrait acceptance', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(h.capture).toHaveBeenCalledTimes(2)
     expect(h.report).toHaveBeenCalledWith('image_best_frame_selected')
-    expect(h.events.some(event => event.event === 'consent')).toBe(false)
+    expect(h.events.map(event => event.event)).toEqual(['ready'])
     expect(fetchEdit).toHaveBeenCalledOnce()
     const [url, opts] = fetchEdit.mock.calls[0]!
     expect(url).toBe('https://api.openai.com/v1/images/edits')
@@ -77,7 +75,7 @@ describe('image IPC authorization and portrait acceptance', () => {
     expect(h.capture).not.toHaveBeenCalled(); expect(h.provider.edit).not.toHaveBeenCalled()
   })
   it.each([null, { ...photo(), width: 4096 }, { ...photo(), faceCount: undefined }, { ...photo(), faceCount: 0 }, { ...photo(), faceCount: 0, faces: [] }])('does not upload an absent, invalid-sized or faceless capture %#', async frame => {
-    vi.useFakeTimers(); const h = harness(frame); await h.approve()
+    vi.useFakeTimers(); const h = harness(frame); await h.takePhoto()
     expect(h.capture).toHaveBeenCalledOnce(); expect(h.provider.edit).not.toHaveBeenCalled()
     expect(h.report).toHaveBeenCalledWith('image_photo_quality_rejected')
     expect(h.events).toContainEqual(expect.objectContaining({ event: 'line', line: IMAGE_SKILL.speech.en.cameraFailed }))
@@ -85,13 +83,13 @@ describe('image IPC authorization and portrait acceptance', () => {
   })
   it.each(['empty', 'wrong-size'])('does not upload a capture with a %s decode', async failure => {
     vi.useFakeTimers(); decoder.empty = failure === 'empty'; decoder.width = failure === 'wrong-size' ? 640 : 1920
-    const h = harness(photo()); await h.approve()
+    const h = harness(photo()); await h.takePhoto()
     expect(h.provider.edit).not.toHaveBeenCalled(); expect(h.report).toHaveBeenCalledWith('image_photo_decode_rejected')
     h.runtime.close('test_end')
   })
-  it.each([[1920, 1080], [1080, 1920], [1280, 720]])('uploads only the fresh approved %ix%i single-face photo through the shared provider', async (width, height) => {
+  it.each([[1920, 1080], [1080, 1920], [1280, 720]])('uploads only the fresh requested %ix%i single-face photo through the shared provider', async (width, height) => {
     vi.useFakeTimers(); decoder.width = width; decoder.height = height
-    const h = harness({ ...photo(), width, height }); await h.approve()
+    const h = harness({ ...photo(), width, height }); await h.takePhoto()
     expect(h.provider.edit).toHaveBeenCalledOnce()
     expect(h.provider.edit).toHaveBeenCalledWith(expect.objectContaining({ image: Buffer.from('photo'), mimeType: 'image/jpeg' }))
     expect(h.events).toContainEqual(expect.objectContaining({ event: 'ready' })); h.runtime.close('test_end')
@@ -100,7 +98,7 @@ describe('image IPC authorization and portrait acceptance', () => {
   it('uploads only the nearest person when several people are in view (owner 11-15)', async () => {
     vi.useFakeTimers()
     const h = harness({ ...photo(), faceCount: 2, faces: [{ x: 0.7, y: 0.35, width: 0.08, height: 0.12 }, { x: 0.4, y: 0.3, width: 0.2, height: 0.3 }] })
-    await h.approve()
+    await h.takePhoto()
     expect(decoder.crops).toEqual([{ x: 384, y: 32, width: 960, height: 1048 }])
     expect(h.provider.edit).toHaveBeenCalledWith(expect.objectContaining({ image: Buffer.from('person-95'), mimeType: 'image/jpeg' }))
     expect(h.report).toHaveBeenCalledWith('image_photo_nearest_person_selected')
@@ -109,7 +107,7 @@ describe('image IPC authorization and portrait acceptance', () => {
   it('does not upload when the nearest person cannot be cut out of the photo', async () => {
     vi.useFakeTimers(); decoder.cropEmpty = true
     const h = harness({ ...photo(), faceCount: 2, faces: [{ x: 0.7, y: 0.35, width: 0.08, height: 0.12 }, { x: 0.4, y: 0.3, width: 0.2, height: 0.3 }] })
-    await h.approve()
+    await h.takePhoto()
     expect(h.provider.edit).not.toHaveBeenCalled(); expect(h.report).toHaveBeenCalledWith('image_photo_decode_rejected')
     h.runtime.close('test_end')
   })

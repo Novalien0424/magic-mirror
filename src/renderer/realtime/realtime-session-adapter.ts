@@ -120,7 +120,7 @@ export interface CreateRealtimeSessionInput {
   readonly onFailure?: RealtimeFailureCallback
   readonly onReturnToDormant?: () => void | PromiseLike<void>
   readonly onDeveloperMode?: (enabled: boolean, identity: import('../../shared/bridge').RealtimeSessionIdentity, transcript: string) => void
-  readonly onCameraCapture?: (identity: import('../../shared/bridge').RealtimeSessionIdentity) => Promise<import('../../shared/camera-tracking').CameraSnapshot | null>
+  readonly onCameraCapture?: (identity: import('../../shared/bridge').RealtimeSessionIdentity, runId: string) => Promise<import('../../shared/camera-tracking').CameraSnapshot | null>
   readonly onMediaRequest?: (request: import('../../shared/media-skill').MediaSkillRequest,
     identity: import('../../shared/bridge').RealtimeSessionIdentity) => Promise<import('../../shared/media-skill').MediaSkillResult>
   readonly onFindMedia?: NonNullable<import('../../shared/bridge').MirrorBridge['findMedia']>
@@ -671,9 +671,10 @@ export function createRealtimeSession(
   let studioSendSequence = 0
   // Main's latest portrait revision in the current run; an older one is never revealed after it.
   let imageRun = '', imageUrl = '', imageClosed = true, imageRevealInputs = -1, imageLastRequestInputs = -1
-  let imageConsent: { id: string; ticket: string; armed: boolean; startedInputs: number; abort: AbortController } | undefined
-  let imagePhotoPending = false, imageRevealItem: string | undefined
-  let cameraViewingPending = false
+  let studioPhoto: object | undefined
+  let imageRevealItem: string | undefined
+  let cameraView: { turn: number; inputs: number } | undefined
+  let imageDismissal = 0
   let imageStateItem: string | undefined
   const imageCues = new AbortController()
   let visitorSpeaking = false
@@ -697,10 +698,12 @@ export function createRealtimeSession(
   let imageCompletions = 0
   async function imageRequest(request: ImageSkillRequest): Promise<ImageSkillReply> {
     const before = imageCompletions
+    if (request.action === 'dismiss') imageDismissal++
+    const epoch = imageDismissal
     try {
       const result = await input.onImageRequest?.(request, studioIdentity()) ?? { status: 'failed' as const, code: 'image_unavailable' }
-      if (chatWork && !closed && !studioActive && !cameraViewingPending && before === imageCompletions
-        && result.status === 'accepted' && ['image_started', 'image_revising', 'image_photo_approved'].includes(result.code)) {
+      if (chatWork && !closed && !studioActive && epoch === imageDismissal && before === imageCompletions
+        && result.status === 'accepted' && ['image_started', 'image_revising'].includes(result.code)) {
         chatWork.setImage(true)
         chatLive?.context(LIVE_PROMPTS.imagePending)
       }
@@ -793,7 +796,7 @@ export function createRealtimeSession(
     const studioTool = async (request: StudioRequest) => {
       // A spoken command owns this turn; a studio call from its cancelled reply is stale.
       if (closed || !studioActive || commandTurnOwned) return { outcome: 'ignored' as const, studio: { status: 'ignored' as const, code: 'studio_not_active_stale' } }
-      if ((imagePhotoPending || studioStepSpeaking) && request.action !== 'exit') return { outcome: 'ignored' as const, spoken: true, studio: { status: 'ignored' as const, code: imagePhotoPending ? 'studio_photo_pending' : 'studio_step_speaking' } }
+      if ((studioPhoto || studioStepSpeaking) && request.action !== 'exit') return { outcome: 'ignored' as const, spoken: true, studio: { status: 'ignored' as const, code: studioPhoto ? 'studio_photo_pending' : 'studio_step_speaking' } }
       // A language switch may also come while painting, which has no listening step.
       if (studioStep && ['set_name', 'confirm_name', 'reject_name', 'repeat', 'answer', 'revise', 'finish', 'language'].includes(request.action)
         && (request.action !== 'language' && studioListeningStep !== studioStep.id || visitorInputs <= studioStepInputs)) return awaitingVisitor()
@@ -806,25 +809,31 @@ export function createRealtimeSession(
       emitMetadata(input, 'realtime_observer_event', 'info', 'studio_visitor_reply_missing', sessionGeneration, createdAt)
       return { outcome: 'ignored' as const, spoken: true, studio: { status: 'ignored' as const, code: 'studio_visitor_reply_missing' } }
     }
+    const imageStale = () => ({ outcome: 'ignored' as const, spoken: true, image: { status: 'ignored' as const, code: 'image_request_stale' } })
     const imageTool = async (request: ImageSkillRequest) => {
-      if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || memoryDialogue.active || pendingQuestion
-        || !visitorInputs || (imagePhotoPending && request.action !== 'dismiss'
-          && !(cameraViewingPending && request.action === 'generate' && request.source === 'photo'))) return { outcome: 'ignored' as const, spoken: true, image: { status: 'ignored' as const, code: 'image_request_stale' } }
+      if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || farewellRequested || memoryDialogue.active || pendingQuestion
+        || !visitorInputs || ((studioPhoto || cameraView) && request.action !== 'dismiss')
+        || (request.action === 'studio_photo' && (!studioActive || visitorInputs <= studioEnteredInputs))
+        || (request.action === 'camera_view' && studioActive)) return imageStale()
       if (request.action === 'edit' && (imageClosed || visitorInputs <= imageRevealInputs)) return { outcome: 'rejected' as const, image: { status: 'rejected' as const, code: 'image_not_available' } }
-      if (['generate', 'edit', 'studio_photo'].includes(request.action)) {
-        if (imageLastRequestInputs === visitorInputs) return { outcome: 'ignored' as const, spoken: true, image: { status: 'ignored' as const, code: 'image_request_stale' } }
+      if (request.action !== 'dismiss') {
+        if (imageLastRequestInputs === visitorInputs) return imageStale()
         imageLastRequestInputs = visitorInputs
       }
       if (memoryLatestItem) memoryInput('control', memoryLatestItem)
       if ('language' in request && !magic) {
         request = { ...request, language: replyLanguage === 'english' ? 'en' : 'zh' }
       }
-      cameraViewingPending = request.action === 'camera_permission'
-      const photo = request.action === 'camera_permission' || request.action === 'studio_photo' || request.action === 'generate' && request.source === 'photo'
-      if (photo) imagePhotoPending = true
+      if (request.action === 'camera_view') return viewCamera(request)
+      const photo = request.action === 'studio_photo' ? {} : undefined
+      if (photo) studioPhoto = photo
+      const turn = memoryTurnGeneration, epoch = imageDismissal
       const image = await imageRequest(request)
-      if (photo && image.code !== 'image_consent_pending') imagePhotoPending = false
-      const silent = magic && image.status === 'accepted' && (image.code === 'image_started' || image.code === 'image_revising')
+      if (photo && studioPhoto === photo) finishStudioPhoto()
+      if (closed || commandTurnOwned || mediaPlaybackActive || returnToDormantPending || farewellRequested || turn !== memoryTurnGeneration
+        || (request.action !== 'dismiss' && epoch !== imageDismissal) || (photo && !studioActive)) return imageStale()
+      const silent = image.code === 'image_studio_photo_ended' || image.status === 'accepted'
+        && (image.code === 'image_photo_attached' || (magic && (image.code === 'image_started' || image.code === 'image_revising')))
       return { outcome: image.status, image, ...(silent ? { spoken: true } : {}) }
     }
     const toolHandlers: Record<string, RealtimeToolHandler> = {
@@ -979,7 +988,7 @@ export function createRealtimeSession(
       },
       capture_camera: async () => {
         if (!input.onCameraCapture || !input.onImageRequest) return 'failed'
-        return imageTool({ action: 'camera_permission', language: replyLanguage === 'english' ? 'en' : 'zh' })
+        return imageTool({ action: 'camera_view', language: replyLanguage === 'english' ? 'en' : 'zh' })
       },
       find_media: async args => {
         const job = chatWork?.media
@@ -1653,11 +1662,11 @@ export function createRealtimeSession(
     }
     if (type === 'output_audio_buffer.stopped') {
       releaseFinishedCues()
-      if (studioActive && studioStep && studioListeningStep === studioStep.id && !studioStepSpeaking && !imagePhotoPending) {
+      if (studioActive && studioStep && studioListeningStep === studioStep.id && !studioStepSpeaking && !studioPhoto) {
         const step = studioStep
         whenIdle(() => {
-          if (studioStep?.id === step.id && !studioStepSpeaking && !imagePhotoPending) void Promise.resolve(input.waitForOutputTail?.())
-            .then(() => { if (studioStep?.id === step.id && !visitorSpeaking && !imagePhotoPending) return studioRequest({ action: 'step_ready', stepId: step.id }); return null })
+          if (studioStep?.id === step.id && !studioStepSpeaking && !studioPhoto) void Promise.resolve(input.waitForOutputTail?.())
+            .then(() => { if (studioStep?.id === step.id && !visitorSpeaking && !studioPhoto) return studioRequest({ action: 'step_ready', stepId: step.id }); return null })
           return false
         })
       }
@@ -1780,7 +1789,6 @@ export function createRealtimeSession(
       if (!chatWork?.media) mediaSearch.expire(memoryTurnGeneration)
       memoryLatestItem = typeof itemId === 'string' ? itemId : ''
       memoryInput('speech', memoryLatestItem)
-      if (imageConsent) { commandTurnOwned = true; memoryInput('control', memoryLatestItem) }
       cancelPendingGreeting('wake_greeting_cancelled_visitor_speech')
       if (studioActive) { rememberStudioTurn(memoryLatestItem); memoryInput('control', memoryLatestItem) }
       visitorSpeaking = true
@@ -1799,7 +1807,7 @@ export function createRealtimeSession(
       if (studioActive && studioStep) {
         const step = studioStep
         whenIdle(() => {
-          if (!studioActive || studioStep?.id !== step.id || visitorSpeaking || imagePhotoPending) return false
+          if (!studioActive || studioStep?.id !== step.id || visitorSpeaking || studioPhoto) return false
           if (studioResumeStep?.id === step.id) queueStudioStep(studioResumeStep)
           else if (!studioStepSpeaking && studioListeningStep === step.id) void studioRequest({ action: 'step_ready', stepId: step.id })
           return true
@@ -1897,18 +1905,6 @@ export function createRealtimeSession(
         notifyAudioActivity('interrupted')
         void Promise.resolve(session.interrupt()).catch(() => emitMetadata(input, 'realtime_observer_event', 'degraded', 'tool_execution_failed', sessionGeneration, createdAt))
         input.onDeveloperMode?.(developerCommand === 0, { realtimeSessionId: input.sessionId, sessionGeneration }, transcript)
-        return
-      }
-      if (imageConsent && (!memoryLatestItem || memoryLatestItem === itemId)) {
-        const consent = imageConsent
-        commandTurnOwned = true; memoryInput('control', itemId)
-        notifyAudioActivity('interrupted')
-        void Promise.resolve(session.interrupt()).catch(() => undefined)
-        if (consent.armed && visitorInputs > consent.startedInputs) {
-          consent.armed = false
-          void imageRequest({ action: 'photo_reply', ticket: consent.ticket, text: transcript.slice(0, 1000), itemId })
-            .then(result => { if (imageConsent === consent && result.code !== 'image_consent_not_ready') imageConsent = undefined })
-        } else emitMetadata(input, 'realtime_observer_event', 'info', 'image_consent_early_reply', sessionGeneration, createdAt)
         return
       }
       if (mediaPlaybackActive) rememberMediaInput(itemId)
@@ -2215,7 +2211,7 @@ export function createRealtimeSession(
   function liveListening(studio: boolean) {
     return !closed && !memoryTransportClosed && !memoryResetPending && !pendingQuestion && !memoryDialogue.active
       && studio === studioActive && (!studio || !!studioStep && !studioStepSpeaking && studioStep.phase !== 'keepsake')
-      && !studioCapturePaused && !imageConsent && !mediaPlaybackActive && !returnToDormantPending && !farewellRequested
+      && !studioCapturePaused && !mediaPlaybackActive && !returnToDormantPending && !farewellRequested
   }
   function interruptCommandTurn() {
     // A command prefix from another speaker must not retire an earlier
@@ -2475,7 +2471,7 @@ export function createRealtimeSession(
     setStudioCapturePaused(false)
     studioStepAbort.abort()
     for (const controller of speechScripts) controller.abort()
-    imageCues.abort(); imageConsent?.abort.abort(); imageConsent = undefined; imagePhotoPending = false; imageClosed = true
+    imageCues.abort(); studioPhoto = undefined; imageClosed = true
     clearCommandCandidate()
     pendingQuestion = undefined
     memoryDialogue.close()
@@ -2858,6 +2854,7 @@ export function createRealtimeSession(
     if (studioEnter) await studioEnter
     if (closed || !studioActive || !conversationAgent) return
     studioActive = false
+    studioPhoto = undefined
     studioLive?.sync()
     studioListeningStep = undefined
     setStudioCapturePaused(false)
@@ -2865,8 +2862,10 @@ export function createRealtimeSession(
     const swap = studioAgentSwap.then(() => updateAgent(conversationAgent!))
     studioAgentSwap = swap.catch(() => undefined)
     try { await swap } catch { emitMetadata(input, 'realtime_observer_event', 'failed', 'studio_agent_swap_failed', sessionGeneration, createdAt) }
+    if (closed) return
     restoreSessionState()
     if (!ending) await resumeChat()
+    if (closed) return
     transport.sendEvent({ type: 'session.update', session: { type: 'realtime', tool_choice: 'auto' } })
     // The name and answers leave the Realtime history once the studio closes (R5).
     whenIdle(() => { cleanupStudioItems(); return false }, 30000)
@@ -3122,7 +3121,65 @@ export function createRealtimeSession(
       return
     }
     settleStudioDefault(false)
-    void exitStudio()
+    // Session teardown arrives before the adapter's close. Only an in-visit
+    // Studio exit should resume Chat and acquire a new Live connection.
+    void exitStudio(event.reason === 'studio_session_ended' || event.reason === 'studio_session_replaced')
+  }
+
+  function finishStudioPhoto(): void {
+    studioPhoto = undefined
+    const step = studioStep
+    if (!studioActive || !step) return
+    whenIdle(() => {
+      if (!studioPhoto && studioActive && studioStep?.id === step.id && studioListeningStep === step.id && !studioStepSpeaking) {
+        void studioRequest({ action: 'step_ready', stepId: step.id })
+      }
+      return false
+    })
+  }
+
+  async function viewCamera(request: Extract<ImageSkillRequest, { action: 'camera_view' }>) {
+    const capture = input.onCameraCapture
+    if (!capture) return { outcome: 'failed' as const }
+    const job = { turn: memoryTurnGeneration, inputs: visitorInputs }
+    cameraView = job
+    const epoch = imageDismissal
+    const current = () => !closed && !memoryTransportClosed && !commandTurnOwned && !mediaPlaybackActive
+      && !returnToDormantPending && !farewellRequested && !studioActive && job.inputs === visitorInputs
+      && job.turn === memoryTurnGeneration && epoch === imageDismissal
+    const stale = () => {
+      emitMetadata(input, 'realtime_observer_event', 'info', 'camera_result_stale', sessionGeneration, createdAt)
+      return { outcome: 'ignored' as const, spoken: true, image: { status: 'ignored' as const, code: 'image_camera_stale' } }
+    }
+    try {
+      const image = await imageRequest(request)
+      if (!current()) return stale()
+      if (image.status !== 'accepted') return { outcome: image.status, image }
+      if (image.code !== 'image_camera_requested' || !image.runId) return { outcome: 'failed' as const }
+      const runId = image.runId
+      let frame: Awaited<ReturnType<typeof capture>> = null
+      try { frame = await withWorking(() => capture(studioIdentity(), runId)) } catch { /* Use the cue below. */ }
+      if (!current()) return stale()
+      whenImageIdle(() => {
+        if (!current()) { stale(); return false }
+        if (frame) {
+          try {
+            // The application owns this answer. Adding the image does not trigger another reply.
+            session.addImage(frame.dataUrl, { triggerResponse: false })
+            transport.sendEvent({ type: 'response.create', response: { instructions: `${baseInstructions}\n\n${IMAGE_SKILL.cameraAnswer}\n\n${IMAGE_SKILL.language[request.language]}`,
+              tool_choice: 'none', metadata: { mirror_image: 'camera' } } })
+            return true
+          } catch {
+            emitMetadata(input, 'realtime_observer_event', 'degraded', 'camera_image_send_failed', sessionGeneration, createdAt)
+          }
+        } else emitMetadata(input, 'realtime_observer_event', 'degraded', 'camera_capture_unavailable', sessionGeneration, createdAt)
+        speakVerbatim(IMAGE_SKILL.cameraUnavailable[request.language], imageCues.signal)
+        return true
+      })
+      return { outcome: image.status, image, spoken: true }
+    } finally {
+      if (cameraView === job) cameraView = undefined
+    }
   }
 
   function imageEvent(event: ImageSkillEvent, identity: StudioEventIdentity): void {
@@ -3133,69 +3190,21 @@ export function createRealtimeSession(
       if (event.event !== 'closed') imageCompletions++
       chatWork?.setImage(false)
     }
-    if (event.event === 'camera_approved') {
-      if (imageRun !== event.id || closed || mediaPlaybackActive || returnToDormantPending || !input.onCameraCapture) return
-      imageRun = ''
-      const generation = memoryTurnGeneration, ownedAtCapture = commandTurnOwned
-      const stale = () => closed || commandTurnOwned && !ownedAtCapture || mediaPlaybackActive || returnToDormantPending || generation !== memoryTurnGeneration
-      void withWorking(() => input.onCameraCapture!({ realtimeSessionId: input.sessionId, sessionGeneration })).then(frame => {
-        if (stale()) {
-          emitMetadata(input, 'realtime_observer_event', 'info', 'camera_result_stale', sessionGeneration, createdAt); return
-        }
-        if (frame) whenImageIdle(() => {
-          if (stale()) { emitMetadata(input, 'realtime_observer_event', 'info', 'camera_result_stale', sessionGeneration, createdAt); return false }
-          // A refused send (for example a picture larger than the connection accepts) must not be silent.
-          try {
-            session.addImage(frame.dataUrl, { triggerResponse: false })
-            transport.sendEvent({ type: 'response.create', response: { instructions: `${baseInstructions}\n\n${IMAGE_SKILL.cameraAnswer}\n\n${IMAGE_SKILL.language[replyLanguage === 'english' ? 'en' : 'zh']}`,
-              tool_choice: 'none', metadata: { mirror_image: 'camera' } } })
-          } catch {
-            emitMetadata(input, 'realtime_observer_event', 'degraded', 'camera_image_send_failed', sessionGeneration, createdAt)
-            speakVerbatim(IMAGE_SKILL.cameraUnavailable[replyLanguage === 'english' ? 'en' : 'zh'], imageCues.signal)
-          }
-          return true
-        })
-        else speakVerbatim(IMAGE_SKILL.cameraUnavailable[replyLanguage === 'english' ? 'en' : 'zh'], imageCues.signal)
-      }).catch(() => emitMetadata(input, 'realtime_observer_event', 'degraded', 'camera_result_stale', sessionGeneration, createdAt))
-      return
-    }
     if (event.event !== 'line' && imageStateItem) { deleteConversationItem(imageStateItem, 'turn'); imageStateItem = undefined }
     if (event.event === 'closed') {
-      live?.context(LIVE_PROMPTS.imageClosed)
-      const consent = imageConsent
-      imageRun = event.id; imageClosed = true; imageConsent = undefined; imagePhotoPending = false; cameraViewingPending = false; imageUrl = ''
-      consent?.abort.abort()
+      const state = event.outcome === 'photo_attached' ? IMAGE_SKILL.studioPhotoAttached : IMAGE_SKILL.requestClosed
+      live?.context(event.outcome === 'photo_attached' ? state : LIVE_PROMPTS.imageClosed)
+      imageRun = event.id; imageClosed = true; imageUrl = ''
       if (imageRevealItem) { deleteConversationItem(imageRevealItem, 'image'); imageRevealItem = undefined }
       // Application speech is out-of-band. Replace the model's stale pending
       // state explicitly, without inventing a visitor turn or authorizing work.
       imageStateItem = `imgstate_${sessionGeneration}_${++studioImageSequence}`.slice(0, 32)
-      try { transport.sendEvent({ type: 'conversation.item.create', item: { id: imageStateItem, type: 'message', role: 'system', content: [{ type: 'input_text', text: event.outcome === 'photo_attached' ? IMAGE_SKILL.studioPhotoAttached : IMAGE_SKILL.requestClosed }] } }) }
+      try { transport.sendEvent({ type: 'conversation.item.create', item: { id: imageStateItem, type: 'message', role: 'system', content: [{ type: 'input_text', text: state }] } }) }
       catch { emitMetadata(input, 'realtime_observer_event', 'degraded', 'image_state_update_failed', sessionGeneration, createdAt) }
       return
     }
     imageRun = event.id
-    if (event.event === 'consent') {
-      imageClosed = false; imagePhotoPending = true
-      const previous = imageConsent
-      imageConsent = undefined; previous?.abort.abort()
-      const consent = { id: event.id, ticket: event.ticket, armed: false, startedInputs: visitorInputs, abort: new AbortController() }
-      imageConsent = consent
-      live?.interrupt(); live?.sync()
-      whenImageIdle(() => {
-        if (closed || imageConsent !== consent) return false
-        speakVerbatim(event.line, consent.abort.signal, completed => {
-          if (closed || imageConsent !== consent) return
-          if (!completed) { void imageRequest({ action: 'dismiss' }); return }
-          void imageRequest({ action: 'consent_ready', ticket: consent.ticket }).then(result => {
-            if (imageConsent === consent && result.status === 'accepted') { consent.armed = true; consent.startedInputs = visitorInputs }
-          })
-        })
-        return true
-      })
-      return
-    }
     if (event.event === 'line') {
-      imageConsent = undefined; imagePhotoPending = false
       whenImageIdle(() => {
         if (closed || imageRun !== event.id) return false
         speakVerbatim(event.line, imageCues.signal)
@@ -3204,7 +3213,7 @@ export function createRealtimeSession(
       return
     }
     live?.context(LIVE_PROMPTS.imageReady)
-    imageClosed = false; imageConsent = undefined; imagePhotoPending = false; imageUrl = event.imageUrl; imageRevealInputs = visitorInputs
+    imageClosed = false; imageUrl = event.imageUrl; imageRevealInputs = visitorInputs
     const current = () => !closed && !imageClosed && imageRun === event.id && imageUrl === event.imageUrl
     void (async () => {
       let dataUrl: string | null = null
@@ -3227,8 +3236,7 @@ export function createRealtimeSession(
     })()
   }
 
-  // Pictures may wait for conversation. Never force a reveal or permission
-  // question over an ongoing visitor turn or actual avatar playback.
+  // Wait for the visitor and avatar to finish before announcing a result.
   function whenImageIdle(run: () => boolean | void): void {
     whenIdle(() => {
       if (visitorSpeaking || activeMemoryResponses.size || memoryAudioResponses.size || cues.size) { whenImageIdle(run); return false }

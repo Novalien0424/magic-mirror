@@ -123,6 +123,20 @@ function makeSessionInput(
   };
 }
 
+function adapterTool(probe: AdapterProbe, name: string) {
+  const agent = probe.agentConstructorCalls[0]![0] as { tools: { name: string; invoke(context: unknown, input: string): Promise<unknown> }[] };
+  return agent.tools.find(tool => tool.name === name)!;
+}
+function commitTurn(probe: AdapterProbe, itemId: string) {
+  probe.emit('transport_event', { type: 'input_audio_buffer.speech_started', item_id: itemId });
+  probe.emit('transport_event', { type: 'input_audio_buffer.committed', item_id: itemId });
+}
+const cameraPermit = { status: 'accepted' as const, code: 'image_camera_requested', runId: 'camera-request' };
+const cameraSnapshot = { dataUrl: 'data:image/jpeg;base64,/9j/2Q==', width: 1920, height: 1080 };
+const cameraResponse = expect.objectContaining({ type: 'response.create',
+  response: expect.objectContaining({ metadata: { mirror_image: 'camera' }, tool_choice: 'none' }),
+});
+
 describe("RealtimeSession adapter", () => {
   it.each([['停止播放', true], ['停止播放！', true], ['不要停止播放', false], ['「停止播放」', false], ['請停止播放然後聊天', false]])('owns only the whole media-stop command: %s', async (transcript, matched) => {
     const probe = makeAdapterProbe(), onMediaRequest = vi.fn(async () => 'accepted' as const)
@@ -745,99 +759,147 @@ describe("RealtimeSession adapter", () => {
     probe.emit('transport_event', { type: 'conversation.item.retrieved', item: { id: 'late-background', role: 'user' } });
     expect(probe.sendEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.item.delete', item_id: 'late-background' }));
   });
-  it('asks permission before adding an approved camera frame and drops late captures', async () => {
+  it('captures a fresh frame on request, answers once and discards duplicates in the same turn', async () => {
     const probe = makeAdapterProbe(), sink = vi.fn();
-    let deliver!: (frame: { dataUrl: string; width: number; height: number } | null) => void;
-    const capture = vi.fn(() => new Promise<{ dataUrl: string; width: number; height: number } | null>(resolve => { deliver = resolve }));
-    const permit = vi.fn(async () => ({ status: 'accepted' as const, code: 'image_consent_pending' }))
+    let deliver!: (frame: typeof cameraSnapshot) => void;
+    const capture = vi.fn(() => new Promise<typeof cameraSnapshot>(resolve => { deliver = resolve }));
+    const permit = vi.fn(async () => cameraPermit);
     const handle = createRealtimeSession({ ...makeSessionInput(makeSnapshot(), sink, probe), sessionGeneration: 1, onCameraCapture: capture, onImageRequest: permit });
-    const agent = probe.agentConstructorCalls[0][0] as { tools: { name: string; invoke(context: unknown, input: string): Promise<unknown> }[] };
-    const tool = agent.tools.find(t => t.name === 'look_at_surroundings')!;
-    probe.emit('transport_event', { type: 'input_audio_buffer.speech_started', item_id: 'look' });
-    probe.emit('transport_event', { type: 'input_audio_buffer.committed', item_id: 'look' });
-    const result = tool.invoke({}, '{}');
-    await result; expect(permit).toHaveBeenCalledWith({ action: 'camera_permission', language: 'zh' }, expect.anything()); expect(capture).not.toHaveBeenCalled();
-    probe.emit('transport_event', { type: 'input_audio_buffer.speech_stopped' })
-    handle.claimControlTurn!('look')
-    const identity = { realtimeSessionId: 'session-a', sessionGeneration: 1 }
-    handle.imageEvent!({ event: 'closed', id: 'camera-a' }, identity)
-    handle.imageEvent!({ event: 'camera_approved', id: 'camera-a' }, identity)
-    const bytes = Buffer.alloc(600_000, 0xff);
-    bytes.set([0xff, 0xd8, 0xff]); bytes.set([0xff, 0xd9], bytes.length - 2);
-    const frame = { dataUrl: `data:image/jpeg;base64,${bytes.toString('base64')}`, width: 1920, height: 1080 };
-    deliver(frame);
-    await vi.waitFor(() => expect(probe.addImage).toHaveBeenCalledOnce(), { timeout: 2500 });
-    expect(probe.addImage).toHaveBeenCalledOnce();
-    expect(probe.addImage.mock.lastCall?.[0] === frame.dataUrl).toBe(true);
-    expect(probe.addImage.mock.lastCall?.[1]).toEqual({ triggerResponse: false });
-    expect(probe.sendEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'response.create', response: expect.objectContaining({ metadata: { mirror_image: 'camera' }, tool_choice: 'none' }) }))
-    probe.emit('transport_event', { type: 'response.created', response: { id: 'approved-camera', metadata: { mirror_image: 'camera' } } })
-    expect(probe.sendEvent).not.toHaveBeenCalledWith({ type: 'response.cancel', response_id: 'approved-camera' })
-    handle.imageEvent!({ event: 'camera_approved', id: 'camera-a' }, identity)
-    expect(capture).toHaveBeenCalledOnce()
-    handle.imageEvent!({ event: 'closed', id: 'camera-b' }, identity)
-    handle.imageEvent!({ event: 'camera_approved', id: 'camera-b' }, identity)
-    await handle.close('manual_stop');
-    deliver({ dataUrl: 'data:image/jpeg;base64,/9j/2Q==', width: 640, height: 480 });
-    await Promise.resolve();
-    expect(probe.addImage).toHaveBeenCalledOnce();
-    expect(JSON.stringify(sink.mock.calls)).not.toContain('data:image');
+    try {
+      const look = adapterTool(probe, 'look_at_surroundings');
+      commitTurn(probe, 'look');
+      probe.emit('transport_event', { type: 'input_audio_buffer.speech_stopped' });
+      const result = look.invoke({}, '{}');
+      expect(isBackgroundResult(await look.invoke({}, '{}'))).toBe(true);
+      await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
+      expect(permit).toHaveBeenCalledExactlyOnceWith({ action: 'camera_view', language: 'zh' }, { realtimeSessionId: 'session-a', sessionGeneration: 1 });
+      expect(capture).toHaveBeenCalledExactlyOnceWith({ realtimeSessionId: 'session-a', sessionGeneration: 1 }, cameraPermit.runId);
+      expect(probe.addImage).not.toHaveBeenCalled();
+      const bytes = Buffer.alloc(600_000, 0xff);
+      bytes.set([0xff, 0xd8, 0xff]); bytes.set([0xff, 0xd9], bytes.length - 2);
+      const frame = { ...cameraSnapshot, dataUrl: `data:image/jpeg;base64,${bytes.toString('base64')}` };
+      deliver(frame);
+      expect(isBackgroundResult(await result)).toBe(true);
+      await vi.waitFor(() => expect(probe.addImage).toHaveBeenCalledOnce(), { timeout: 2500 });
+      expect(probe.addImage.mock.lastCall?.[0] === frame.dataUrl).toBe(true);
+      expect(probe.addImage.mock.lastCall?.[1]).toEqual({ triggerResponse: false });
+      expect(probe.sendEvent.mock.calls.filter(([e]) => e.type === 'response.create')).toEqual([[cameraResponse]]);
+      await look.invoke({}, '{}');
+      expect(capture).toHaveBeenCalledOnce();
+      expect(JSON.stringify(sink.mock.calls)).not.toContain('data:image');
+    } finally { await handle.close('manual_stop'); }
   });
-  it('reports a refused camera picture send instead of staying silent', async () => {
-    const probe = makeAdapterProbe(), sink = vi.fn();
-    probe.addImage.mockImplementation(() => { throw new TypeError('Message too large') });
-    const handle = createRealtimeSession({ ...makeSessionInput(makeSnapshot(), sink, probe), sessionGeneration: 1,
-      onCameraCapture: async () => ({ dataUrl: 'data:image/jpeg;base64,/9j/2Q==', width: 1920, height: 1080 }) });
-    const identity = { realtimeSessionId: 'session-a', sessionGeneration: 1 }
-    handle.imageEvent!({ event: 'closed', id: 'camera-a' }, identity)
-    handle.imageEvent!({ event: 'camera_approved', id: 'camera-a' }, identity)
-    await vi.waitFor(() => expect(sink).toHaveBeenCalledWith(expect.objectContaining({ status: 'degraded', reason: 'camera_image_send_failed' })), { timeout: 2500 });
-    expect(probe.sendEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'response.create', response: expect.objectContaining({ metadata: { mirror_image: 'camera' } }) }))
-    expect(JSON.stringify(sink.mock.calls)).not.toContain('data:image');
-    await handle.close('manual_stop');
+  it('answers a Live camera delegation through one application response with no Live continuation', async () => {
+    const probe = makeAdapterProbe();
+    let live!: Parameters<NonNullable<RealtimeSessionDependencies['createLive']>>[0];
+    const capture = vi.fn(async () => cameraSnapshot);
+    const handle = createRealtimeSession({
+      ...makeSessionInput({ ...makeSnapshot(), realtimeDialogue: LIVE_CONFIG.model }, vi.fn(), probe),
+      openLiveSession: vi.fn(), attachLive: vi.fn(), onImageRequest: async () => cameraPermit, onCameraCapture: capture,
+      dependencies: { ...probe.dependencies, createLive: options => {
+        live = options;
+        return { connect: async () => {}, close: async () => {}, sync: vi.fn(), studioStep: vi.fn(), studioReply: vi.fn(),
+          visitorStarted: vi.fn(), visitorStopped: vi.fn(), context: vi.fn(), endLookup: vi.fn(), beginLookup: vi.fn(), reset: vi.fn(),
+          interrupt: vi.fn(), replaceTrack: vi.fn(), speaking: false };
+      } },
+    });
+    try {
+      await handle.connect();
+      commitTurn(probe, 'look');
+      probe.emit('transport_event', { type: 'input_audio_buffer.speech_stopped' });
+      probe.emit('transport_event', { type: 'conversation.item.input_audio_transcription.completed', item_id: 'look', transcript: '你現在看到了什麼？' });
+      expect(isBackgroundResult(await live.invoke('look_at_surroundings', '{}', live.visitorTurn!()))).toBe(true);
+      await vi.waitFor(() => expect(probe.sendEvent).toHaveBeenCalledWith(cameraResponse), { timeout: 2500 });
+      expect(capture).toHaveBeenCalledOnce();
+      expect(probe.addImage).toHaveBeenCalledExactlyOnceWith(cameraSnapshot.dataUrl, { triggerResponse: false });
+      expect(probe.sendEvent.mock.calls.filter(([e]) => e.type === 'response.create')).toEqual([[cameraResponse]]);
+    } finally { await handle.close('manual_stop'); }
   });
-  it.each(['new_turn', 'media_started'])('discards a camera result after %s without adding an image', async boundary => {
+  it.each(['refused_send', 'capture_failure'])('provides one failure cue and accepts a fresh camera request after %s', async boundary => {
     const probe = makeAdapterProbe(), sink = vi.fn();
-    let deliver!: (frame: any) => void;
+    if (boundary === 'refused_send') probe.addImage.mockImplementationOnce(() => { throw new TypeError('Message too large') });
+    const capture = vi.fn(async () => cameraSnapshot);
+    if (boundary === 'capture_failure') capture.mockRejectedValueOnce(new Error('camera unavailable'));
     const handle = createRealtimeSession({ ...makeSessionInput(makeSnapshot(), sink, probe), sessionGeneration: 1,
-      onCameraCapture: () => new Promise(resolve => { deliver = resolve }) });
-    probe.emit('transport_event', { type: 'input_audio_buffer.speech_started', item_id: 'old' });
-    const identity = { realtimeSessionId: 'session-a', sessionGeneration: 1 }
-    handle.imageEvent!({ event: 'closed', id: 'camera-a' }, identity)
-    handle.imageEvent!({ event: 'camera_approved', id: 'camera-a' }, identity)
-    if (boundary === 'new_turn') probe.emit('transport_event', { type: 'input_audio_buffer.speech_started', item_id: 'new' });
-    else handle.setMediaPlayback!(true);
-    deliver({ dataUrl: 'data:image/jpeg;base64,/9j/2Q==', width: 640, height: 480 });
-    await vi.waitFor(() => expect(sink).toHaveBeenCalledWith(expect.objectContaining({ reason: 'camera_result_stale' })));
-    expect(probe.addImage).not.toHaveBeenCalled();
-    expect(sink).toHaveBeenCalledWith(expect.objectContaining({ reason: 'camera_result_stale' }));
-    expect(JSON.stringify(sink.mock.calls)).not.toContain('data:image');
-    await handle.close('manual_stop');
+      onImageRequest: async () => cameraPermit, onCameraCapture: capture });
+    try {
+      const look = adapterTool(probe, 'look_at_surroundings');
+      commitTurn(probe, 'first');
+      probe.emit('transport_event', { type: 'input_audio_buffer.speech_stopped' });
+      expect(isBackgroundResult(await look.invoke({}, '{}'))).toBe(true);
+      await vi.waitFor(() => expect(sink).toHaveBeenCalledWith(expect.objectContaining({ status: 'degraded',
+        reason: boundary === 'refused_send' ? 'camera_image_send_failed' : 'camera_capture_unavailable' })), { timeout: 2500 });
+      expect(probe.sendEvent).not.toHaveBeenCalledWith(cameraResponse);
+      expect(probe.sendEvent.mock.calls.filter(([e]) => e.type === 'response.create')).toHaveLength(1);
+      commitTurn(probe, 'second');
+      expect(isBackgroundResult(await look.invoke({}, '{}'))).toBe(true);
+      expect(capture).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(sink.mock.calls)).not.toContain('data:image');
+    } finally { await handle.close('manual_stop'); }
+  });
+  it('discards an unconsumed permit when the guest starts speaking before it arrives', async () => {
+    const probe = makeAdapterProbe(), capture = vi.fn(async () => cameraSnapshot);
+    let grant!: (value: typeof cameraPermit) => void;
+    const permit = vi.fn(() => new Promise<typeof cameraPermit>(resolve => { grant = resolve }));
+    const handle = createRealtimeSession({ ...makeSessionInput(makeSnapshot(), vi.fn(), probe), onImageRequest: permit, onCameraCapture: capture });
+    try {
+      const look = adapterTool(probe, 'look_at_surroundings');
+      commitTurn(probe, 'first');
+      const previous = look.invoke({}, '{}');
+      await vi.waitFor(() => expect(permit).toHaveBeenCalledOnce());
+      commitTurn(probe, 'second');
+      grant(cameraPermit);
+      expect(isBackgroundResult(await previous)).toBe(true);
+      expect(capture).not.toHaveBeenCalled();
+      permit.mockResolvedValueOnce({ ...cameraPermit, runId: 'camera-next' });
+      expect(isBackgroundResult(await look.invoke({}, '{}'))).toBe(true);
+      expect(capture).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'camera-next');
+    } finally { await handle.close('manual_stop'); }
+  });
+  it.each(['new_turn', 'media_started', 'session_closed'])('discards a camera result after %s without adding an image', async boundary => {
+    const probe = makeAdapterProbe(), sink = vi.fn();
+    let deliver!: (frame: typeof cameraSnapshot) => void;
+    const capture = vi.fn(() => new Promise<typeof cameraSnapshot>(resolve => { deliver = resolve }));
+    const handle = createRealtimeSession({ ...makeSessionInput(makeSnapshot(), sink, probe), sessionGeneration: 1,
+      onImageRequest: async () => cameraPermit, onCameraCapture: capture });
+    try {
+      commitTurn(probe, 'old');
+      const result = adapterTool(probe, 'look_at_surroundings').invoke({}, '{}');
+      await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
+      if (boundary === 'new_turn') commitTurn(probe, 'new');
+      else if (boundary === 'media_started') handle.setMediaPlayback!(true);
+      else await handle.close('manual_stop');
+      deliver(cameraSnapshot);
+      expect(isBackgroundResult(await result)).toBe(true);
+      expect(probe.addImage).not.toHaveBeenCalled();
+      expect(sink).toHaveBeenCalledWith(expect.objectContaining({ reason: 'camera_result_stale' }));
+      expect(JSON.stringify(sink.mock.calls)).not.toContain('data:image');
+    } finally { await handle.close('manual_stop'); }
   });
   it.each(['memory_recalled', 'memory_source_pending'])('drops in-flight camera and memory results when a spell prefix claims the turn (%s)', async code => {
-    const probe = makeAdapterProbe()
-    let deliverFrame!: (value: any) => void, deliverMemory!: (value: any) => void
-    const memory = vi.fn(() => new Promise<any>(resolve => { deliverMemory = resolve }))
+    const probe = makeAdapterProbe();
+    let deliverFrame!: (value: typeof cameraSnapshot) => void, deliverMemory!: (value: unknown) => void;
+    const memory = vi.fn(() => new Promise<any>(resolve => { deliverMemory = resolve }));
+    const capture = vi.fn(() => new Promise<typeof cameraSnapshot>(resolve => { deliverFrame = resolve }));
     const handle = createRealtimeSession({ ...makeSessionInput(makeSnapshot(), vi.fn(), probe), sessionGeneration: 1, onMemory: memory,
-      onCameraCapture: () => new Promise(resolve => { deliverFrame = resolve }) })
-    const tools = (probe.agentConstructorCalls[0][0] as { tools: any[] }).tools
-    probe.emit('transport_event', { type: 'input_audio_buffer.speech_started', item_id: 'cast' })
-    const identity = { realtimeSessionId: 'session-a', sessionGeneration: 1 }
-    handle.imageEvent!({ event: 'closed', id: 'camera-a' }, identity)
-    handle.imageEvent!({ event: 'camera_approved', id: 'camera-a' }, identity)
-    const memoryResult = tools.find(t => t.name === 'memory').invoke({}, JSON.stringify({ action: 'recall', name: '', topic: '', text: '', query: '' }))
-    await vi.waitFor(() => expect(memory).toHaveBeenCalledOnce())
-    probe.emit('transport_event', { type: 'conversation.item.input_audio_transcription.delta', item_id: 'cast', delta: '施放咒語' })
-    deliverFrame({ dataUrl: 'data:image/jpeg;base64,/9j/2Q==', width: 640, height: 480 })
-    deliverMemory({ status: code === 'memory_recalled' ? 'accepted' : 'rejected', code, entries: [{ text: 'Synthetic late fact' }] })
-    await Promise.resolve()
-    const result = await memoryResult
-    expect(isBackgroundResult(result)).toBe(true)
-    expect(JSON.stringify(result)).not.toContain('Synthetic late fact')
-    expect(probe.addImage).not.toHaveBeenCalled()
-    expect(memory).toHaveBeenCalledOnce()
-    await handle.close('manual_stop')
-  })
+      onImageRequest: async () => cameraPermit, onCameraCapture: capture });
+    try {
+      commitTurn(probe, 'cast');
+      const cameraResult = adapterTool(probe, 'look_at_surroundings').invoke({}, '{}');
+      const memoryResult = adapterTool(probe, 'memory').invoke({}, JSON.stringify({ action: 'recall', name: '', topic: '', text: '', query: '' }));
+      await vi.waitFor(() => expect(memory).toHaveBeenCalledOnce());
+      expect(capture).toHaveBeenCalledOnce();
+      probe.emit('transport_event', { type: 'conversation.item.input_audio_transcription.delta', item_id: 'cast', delta: '施放咒語' });
+      deliverFrame(cameraSnapshot);
+      deliverMemory({ status: code === 'memory_recalled' ? 'accepted' : 'rejected', code, entries: [{ text: 'Synthetic late fact' }] });
+      expect(isBackgroundResult(await cameraResult)).toBe(true);
+      const result = await memoryResult;
+      expect(isBackgroundResult(result)).toBe(true);
+      expect(JSON.stringify(result)).not.toContain('Synthetic late fact');
+      expect(probe.addImage).not.toHaveBeenCalled();
+      expect(memory).toHaveBeenCalledOnce();
+    } finally { await handle.close('manual_stop'); }
+  });
   it('makes concurrent close callers wait for the same release', async () => {
     const probe = makeAdapterProbe();
     let release!: () => void;

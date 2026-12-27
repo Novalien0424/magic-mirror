@@ -12,7 +12,7 @@ Keep these cases in the normal full suite as well.
 | Memory | Match both person and avatar on import status, picker cancellation and cancel. Reject stale UI results. An explicit save reactivates superseded facts. Shared dependencies require one lookup per node per operation, retaining depth and cycle checks. |
 | Commands | Quoted Mandarin and English titles cannot trigger playback. Preserve unknown Unicode. Reuse normalized keys within the turn and avoid copying each remaining suffix. |
 | Studio | Validate inherited and custom wake phrases on package change at test and publish. Expire missing and unfinished replies. Suppress stale correlations. Time out status reads independently of image work. |
-| Camera | Require an exact developer command, current sender and active Magic session. Exit invalidates pending reads. Use reduced preview pixels with original face dimensions and keep stills full resolution under independent consent. |
+| Camera | Require an exact developer command, current sender and active Magic session. Exit invalidates pending reads. Use reduced preview pixels with original face dimensions. A guest request starts the still directly. Keep full-resolution stills separate, serialize reads, reject stale IDs and verify one capture without a confirmation turn or countdown. Studio retakes keep the question open. |
 | Operator start | Read complete marker lines incrementally. Reset on a different process, truncation or replacement. Archive large logs only before a fresh bootstrap. |
 
 For integrated checks, run `npm run typecheck` and `npm test`, then rebuild and verify the stamp.

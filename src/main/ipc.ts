@@ -6,6 +6,7 @@ import { isWebConsoleEvent } from './web-console'
 import { isConsoleDraftRevision } from './console-config'
 import { createMediaSkillRuntime } from './avatar/media-skill-runtime'
 import { registerStudioIpc } from './studio/studio-ipc'
+import { isImageSkillId } from '../shared/image-skill'
 import { registerImageSkillIpc } from './studio/image-skill-ipc'
 import { createAvatarImageService } from './avatar/image-service'
 import { defaultExperience } from '../shared/portrait-studio'
@@ -1369,20 +1370,22 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     return config ? catalog?.avatars.find(a => a.id === catalog.activeAvatarId)?.experience ?? defaultExperience() : null
   }
   const sessionKey = () => { const snapshot = runtime.snapshot(); return snapshot.realtimeSessionId ? `${snapshot.realtimeSessionId}:${snapshot.sessionGeneration}` : null }
-  let cameraRequest: { key: string | null; preview: boolean; pending: Promise<CameraSnapshot | null> } | undefined
-  const captureCamera = (preview = false): Promise<CameraSnapshot | null> => {
+  type CameraRequestKind = 'preview' | 'check' | 'still'
+  let cameraRequest: { key: string | null; kind: CameraRequestKind; pending: Promise<CameraSnapshot | null> } | undefined
+  const captureCamera = (kind: CameraRequestKind, isCurrent?: () => boolean): Promise<CameraSnapshot | null> => {
+    const preview = kind === 'preview'
     const key = sessionKey()
     const previous = cameraRequest
-    if (previous?.key === key && previous.preview === preview) return previous.pending
+    if (kind !== 'still' && previous?.key === key && previous.kind === kind) return previous.pending
     // A still always needs its own full-resolution frame. Drop competing previews,
     // and serialize a queued still behind the one USB owner without caching either.
     if (previous && preview) return Promise.resolve(null)
     const ready = previous ? previous.pending.catch(() => null) : Promise.resolve()
-    const pending = ready.then(() => key === sessionKey() && !options.isShuttingDown?.()
+    const pending = ready.then(() => key === sessionKey() && !options.isShuttingDown?.() && (!isCurrent || isCurrent())
       ? options.captureCamera?.(preview) : null).then(frame => frame ?? null).finally(() => {
       if (cameraRequest?.pending === pending) cameraRequest = undefined
     })
-    cameraRequest = { key, preview, pending }
+    cameraRequest = { key, kind, pending }
     return pending
   }
   let pinnedExperience: { key: string, value: ReturnType<typeof liveExperience> } | undefined
@@ -1427,7 +1430,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
       const catalog = config.avatarCatalog
       return (catalog?.avatars.find(a => a.id === catalog.activeAvatarId)?.experience ?? defaultExperience()).studio.quality
     },
-    capture: captureCamera,
+    capture: isCurrent => captureCamera('still', isCurrent),
     dispatch: command => dispatchMirrorAvatarControl(command, windows),
     report: reason => emit(telemetry, { module: 'avatar', event: 'image_skill', source: 'runtime', status: /failed|unavailable|rejected|expired/.test(reason) ? 'degraded' : 'info', reason }),
     activity: (kind, id) => runtime.noteSceneActivity?.(kind, id),
@@ -1949,7 +1952,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     if (!authorizeSender(event, 'console', windows).ok || !eventArgsAreEmpty(args)) {
       payloadRejected(telemetry); return consoleFailure('console_request_rejected', 'cause=sender_rejected')
     }
-    const frame = await captureCamera().catch(() => null)
+    const frame = await captureCamera('check').catch(() => null)
     emit(telemetry, { module: 'camera', event: 'camera_capture_check', source: 'runtime', status: frame ? 'success' : 'degraded', reason: frame ? 'camera_frame_captured' : 'camera_capture_unavailable' })
     return { ok: true, value: frame ? { status: 'ready', width: frame.width, height: frame.height } : { status: 'unavailable' } }
   })
@@ -1957,8 +1960,8 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
   ipcMain.handle('mirror:capture-camera', async (event, ...args) => {
     const authorization = authorizeSender(event, 'mirror', windows)
     if (!authorization.ok) { senderRejected(telemetry, authorization.reason); return null }
-    const identity = args[0]
-    if (args.length !== 1 || !exactKeys(identity, ['realtimeSessionId', 'sessionGeneration'])
+    const [identity, runId] = args
+    if (args.length !== 2 || !isImageSkillId(runId) || !exactKeys(identity, ['realtimeSessionId', 'sessionGeneration'])
       || typeof readProperty(identity, 'realtimeSessionId') !== 'string'
       || !Number.isSafeInteger(readProperty(identity, 'sessionGeneration'))) { payloadRejected(telemetry); return null }
     const current = () => {
@@ -1969,14 +1972,15 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     }
     let frame: CameraSnapshot | null = null
     let reason = 'camera_capture_session_stale'
-    if (current() && imageSkill?.consumeCameraPermit({ realtimeSessionId: readProperty(identity, 'realtimeSessionId') as string,
-      sessionGeneration: readProperty(identity, 'sessionGeneration') as number })) {
-      const captured = await captureCamera().catch(() => null)
+    const claim = current() && imageSkill?.consumeCameraPermit({ realtimeSessionId: readProperty(identity, 'realtimeSessionId') as string,
+      sessionGeneration: readProperty(identity, 'sessionGeneration') as number }, runId)
+    if (claim) {
+      const captured = await captureCamera('still', claim.live).catch(() => null)
       try { frame = captured && options.fitCameraQuestionImage ? options.fitCameraQuestionImage(captured) : captured } catch { frame = null }
       reason = frame ? 'camera_frame_captured' : captured ? 'camera_question_image_oversized' : 'camera_capture_unavailable'
       if (frame && frame !== captured) emit(telemetry, { module: 'camera', event: 'camera_capture', source: 'runtime', status: 'info', reason: 'camera_question_image_fitted' })
-      if (!current()) { frame = null; reason = 'camera_capture_session_stale' }
-    } else if (current()) reason = 'camera_capture_permission_required'
+      if (!claim.finish() || !current()) { frame = null; reason = 'camera_capture_session_stale' }
+    } else if (current()) reason = 'camera_capture_request_required'
     emit(telemetry, { module: 'camera', event: 'camera_capture', source: 'runtime', status: frame ? 'success' : 'degraded', reason })
     return frame
   })
@@ -2023,7 +2027,7 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): SceneR
     if (args.length !== 1 || !identity || !grant || grant.sender !== senderFromEvent(event) || grant.frame !== senderFrameFromEvent(event)
       || grant.identity.realtimeSessionId !== identity.realtimeSessionId || grant.identity.sessionGeneration !== identity.sessionGeneration
       || !inMagicSession(identity)) return null
-    const frame = await captureCamera(true).catch(() => null)
+    const frame = await captureCamera('preview').catch(() => null)
     return frame && grant === developerGrant && inMagicSession(identity) && authorizeSender(event, 'mirror', windows).ok ? frame : null
   })
 

@@ -5,7 +5,7 @@ export const DEFAULT_AVATAR_SKILLS: Readonly<AvatarSkills> = Object.freeze({ ima
 export const AVATAR_SKILLS = Object.freeze([{
   id: 'imageGeneration' as const,
   name: 'Image generation',
-  description: 'Create, show and revise images in Conversation, Magic Mirror and Interactive Studio. Guest photos always require a separate request and permission.',
+  description: 'Create, show and revise images in Conversation, Magic Mirror and Interactive Studio. A requested likeness uses a fresh photo directly. Inform guests before use.',
 }])
 export function parseAvatarSkills(value: unknown): AvatarSkills | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null

@@ -262,12 +262,12 @@ describe('GPT-Live Responses delegation', () => {
 
   it('unpacks SDK background results without forcing another backend response', async () => {
     const x = fixture()
-    x.invoke.mockResolvedValueOnce(backgroundResult({ status: 'accepted', code: 'image_consent_pending' }))
+    x.invoke.mockResolvedValueOnce(backgroundResult({ status: 'accepted', code: 'image_photo_attached' }))
     x.handle(created())
-    x.handle(call('call_1', 'create_image'))
+    x.handle(call('call_1', 'studio_use_photo'))
     x.handle(final())
     await vi.waitFor(() => expect(x.send).toHaveBeenCalledOnce())
-    expect(JSON.parse(x.send.mock.calls[0][0].item.output)).toEqual({ status: 'accepted', code: 'image_consent_pending' })
+    expect(JSON.parse(x.send.mock.calls[0][0].item.output)).toEqual({ status: 'accepted', code: 'image_photo_attached' })
   })
 
   it('blocks delayed skills from an earlier visitor turn, even across backend continuations', async () => {

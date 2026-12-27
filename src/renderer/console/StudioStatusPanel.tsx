@@ -338,7 +338,7 @@ export function StudioLiveControls({ bridge, bridgeAvailable, lifecycle, visible
     : active && status?.active ? 'Switches the Mirror to Conversation: the running studio closes now and the conversation continues.'
     : 'Switches the Mirror to Conversation: the mirror wakes to the Persona wake phrase and starts a normal conversation.'
   const magicHelp = status?.imageSkillEnabled === false ? ACTIONS.studio_skill_disabled!
-    : `Switches to Magic Mirror. Wake with ${status?.magicWakePhrase ? `「${status.magicWakePhrase}」` : 'the Magic Mirror wake phrase'} for a flattering portrait or a transformation. Configure the phrase in Avatars → Persona. Each picture requires photo permission.`
+    : `Switches to Magic Mirror. Wake with ${status?.magicWakePhrase ? `「${status.magicWakePhrase}」` : 'the Magic Mirror wake phrase'} for a flattering portrait or a transformation. Configure the phrase in Avatars → Persona. A wish starts the portrait directly. Inform guests about photo processing before use.`
   // Mode buttons need the current mode; say why they are disabled while it cannot be read.
   const modeUnknown = available && !mode && readFailure
     ? `Mirror mode unknown: reading the studio status failed (${readFailure.error}; ${readFailure.reason}). Retrying every ${LIVE_POLL_MS / 1000} s; check Events if this continues.` : ''

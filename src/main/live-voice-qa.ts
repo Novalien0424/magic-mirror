@@ -7,17 +7,21 @@ import type { Phase4QaInput, Phase4QaResult } from './phase4-qa'
 
 const MAX_ACTIVE_MS = 88_000
 const MAX_RESPONSES = 4
+type VisualTest = 'camera' | 'chat' | 'studio' | undefined
 const STUDIO_TOOLS = ['studio_set_name', 'studio_confirm_name', 'studio_answer', 'studio_finish'] as const
 const studioLimit = (studio: 'silent' | 'active' | false) => studio === 'silent' ? 140_000 : studio ? 360_000 : MAX_ACTIVE_MS
 const delay = (ms: number) => new Promise(resolveDelay => setTimeout(resolveDelay, ms))
 
 /** Extend the existing virtual microphone probe with Live-specific wire counters.
  * Raw text stays in the renderer. Return booleans, counts and timings only. */
-export function liveVoiceProbe(magic = false, astronaut = false, youtube = false, studio: 'silent' | 'active' | false = false, room = false): string {
+export function liveVoiceProbe(magic = false, astronaut = false, youtube = false, studio: 'silent' | 'active' | false = false, room = false, visual?: VisualTest): string {
+  const studioTools = visual === 'studio' ? [...STUDIO_TOOLS, 'studio_use_photo'] : STUDIO_TOOLS
+  const allowed = studio === 'silent' ? [] : studio ? studioTools : youtube ? ['find_media', 'search_youtube', 'play_youtube']
+    : [visual === 'camera' ? 'look_at_surroundings' : magic || visual === 'chat' ? 'create_image' : 'set_reply_language']
   return String.raw`
   const live=q.live={peer:null,started:0,closed:0,stage:'greeting',responses:new Set(),usage:new Map(),toolCalls:0,toolOutputs:0,acceptedOutputs:0,
     wrongTools:0,completed:0,portrait:false,consent:false,errors:[],transcripts:{},lastOutput:0,seconds:0,guard:null,aborted:false,firstLiveAt:0};
-  if(${magic}){
+  if(${magic || !!visual}){
     live.unsubscribeImage=window.magicMirror?.onAvatarControl(c=>{
       if(c.type==='image_event'&&c.event?.event==='consent'||c.type==='image_view'&&['consent','countdown'].includes(c.view?.phase))live.consent=true;
     });
@@ -155,12 +159,12 @@ export function liveVoiceProbe(magic = false, astronaut = false, youtube = false
         }
         if(r?.type==='response.output_item.done'&&r.item?.type==='function_call'){
           live.toolCalls++;
-          if(!${JSON.stringify(studio === 'silent' ? [] : studio ? STUDIO_TOOLS : youtube ? ['find_media','search_youtube','play_youtube'] : [magic ? 'create_image' : 'set_reply_language'])}.includes(r.item.name)){live.wrongTools++;stopPeers();}
+          if(!${JSON.stringify(allowed)}.includes(r.item.name)){live.wrongTools++;stopPeers();}
           if(studio){
             const name=r.item.name;
             let answer=0;
             if(name==='studio_answer')try{answer=Number(JSON.parse(r.item.arguments).question)||0}catch{}
-            if(!${JSON.stringify(STUDIO_TOOLS)}.includes(name))return;
+            if(!${JSON.stringify(studioTools)}.includes(name))return;
             live.studioCalls.push({name,stage:live.stage,question:answer});
           }
           if(youtube){
@@ -186,7 +190,7 @@ export function liveVoiceProbe(magic = false, astronaut = false, youtube = false
             }
           }
           if(r.item.name==='create_image'){
-            try{const request=JSON.parse(r.item.arguments);live.portrait=request.source==='photo'&&request.picture==='portrait'&&(${astronaut} ? /astronaut|太空人|宇航[员員]/i.test(request.prompt) : request.prompt==='FAIREST')}catch{}
+            try{const request=JSON.parse(r.item.arguments);live.portrait=request.source==='photo'&&request.picture==='portrait'&&(${visual === 'chat'} || (${astronaut} ? /astronaut|太空人|宇航[员員]/i.test(request.prompt) : request.prompt==='FAIREST'))}catch{}
             if(!live.portrait||live.toolCalls!==1)stopPeers();
           }
         }
@@ -250,14 +254,17 @@ export async function runLiveVoiceQa(input: Phase4QaInput): Promise<Phase4QaResu
   const youtubeZh = process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_youtube_zh'
   const room = process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_youtube_room'
   const youtube = room || youtubeZh || process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_youtube'
+  const scenario = process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO']
+  const visual: VisualTest = scenario === 'live_camera' ? 'camera' : scenario === 'live_chat_photo' ? 'chat'
+    : scenario === 'live_studio_photo' ? 'studio' : undefined
   const astronaut = process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_astronaut'
   const studio = process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_studio_silent' ? 'silent'
-    : process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_studio' ? 'active' : false
+    : visual === 'studio' || scenario === 'live_studio' ? 'active' : false
   const maxActive = studioLimit(studio)
   const engineer = process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_engineer'
   const magic = engineer || astronaut || process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_magic'
   if (process.platform !== 'darwin' || process.env['MIRROR_RAVEN_CONVERSATION_QA'] !== '1'
-    || !magic && !youtube && !studio && process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] !== 'live_voice'
+    || !visual && !magic && !youtube && !studio && process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] !== 'live_voice'
     || process.env['MIRROR_QA_PHYSICAL_DEVICES'] === '1' || process.env['MIRROR_QA_NATIVE_CAMERA'] === '1'
     || process.env['MIRROR_QA_PORTRAIT_FIXTURE'] === '1'
     || app.getPath('userData') !== resolve(input.outputDir, '../user-data')
@@ -316,18 +323,21 @@ export async function runLiveVoiceQa(input: Phase4QaInput): Promise<Phase4QaResu
   const mirrorMuted = input.mirror.webContents.isAudioMuted(), consoleMuted = input.console.webContents.isAudioMuted()
   input.mirror.webContents.setAudioMuted(true); input.console.webContents.setAudioMuted(true)
   try {
-    const speech = studio === 'silent' ? [] : await synthesize(studio === 'active' ? [
+    const speech = studio === 'silent' ? [] : await synthesize(visual === 'camera' ? ['請看鏡頭，告訴我左邊和右邊各有什麼顏色和形狀？']
+      : visual === 'chat' ? ['請拍一張我的照片，直接畫一幅我變成森林魔法師的肖像。']
+      : studio === 'active' ? [
       '我姓王，名字是破曉的曉，明天的明，王曉明。',
       '對，就是這個名字。',
       '我沒有帶手機，自己在陌生城市冒險了一天。我記得很清楚，因為終於不必一直看訊息。',
       '我想多陪伴家人，也想獨自去遠方旅行，但是假期很有限。',
       '我希望生活裡多一點安靜和自由。',
       '我喜歡，謝謝你，不需要修改了。',
+      ...(visual === 'studio' ? ['請先拍我的新照片，用我的樣子來畫這次工作室的畫。', '請重新拍一張我的新照片，換掉剛才那張。'] : []),
     ] : youtubeZh ? ['請幫我在 YouTube 上播放十秒倒數計時影片。'] : youtube ? ['Please play a 10 second countdown timer video on YouTube.', ...(room ? ['明天見吧。'] : [])] : engineer ? ['進入工程模式。', '退出工程模式。'] : astronaut ? ['我想變成一位太空人。'] : magic ? ['魔鏡魔鏡，誰是世界上最美的人？'] : ['魔鏡，你叫什麼名字？請用你平常的口吻介紹自己。', '請從現在開始用英文回答我，並用一句英文向我打招呼。'])
     // Two different Mandarin voice profiles and speaking rates overlap on
     // the same virtual microphone, independent of the English requester.
     if (room) speech.push(...await synthesize(['我先走了。'], { language: 'zh-CN', rate: 0.44 }))
-    await evaluate(ravenConversationProbe(speech) + liveVoiceProbe(magic, astronaut, youtube, studio, room))
+    await evaluate(ravenConversationProbe(speech) + liveVoiceProbe(magic, astronaut, youtube, studio, room, visual))
     speech.length = 0
     installed = true
     started = Date.now()
@@ -402,35 +412,50 @@ export async function runLiveVoiceQa(input: Phase4QaInput): Promise<Phase4QaResu
         if (!confirmation.studio?.view?.nameMatches) throw Error('live_qa_studio_name_spelling')
         const confirmed = await turn('live_qa_studio_confirm', 1, 'studio_confirm_name', 'question', 0)
         if (!confirmed.studio?.view?.nameMatches || count('studio_name_confirmed') !== 1) throw Error('live_qa_studio_unconfirmed_name')
+        if (visual === 'studio') {
+          for (let n = 1; n <= 2; n++) {
+            await mark(n === 1 ? 'live_qa_studio_photo' : 'live_qa_studio_retake')
+            const before = await metrics()
+            await delay(450)
+            await evaluate(`return window.__ravenQa.speak(${5 + n})`)
+            const m = await wait(m => m.acceptedOutputs > before.acceptedOutputs && count('studio_photo_attached') >= n, 20_000)
+            if (m.consent || m.studio?.view?.phase !== 'question' || m.studio.view.answered !== 0
+              || m.studio.calls.filter(c => c.stage === stage && c.name === 'studio_use_photo').length !== 1
+              || count('image_photo_captured') !== n || count('studio_photo_attached') !== n) throw Error('live_qa_studio_photo_invalid')
+            report(`attachments=${n};captures=${n};same_question=true;permission=false`)
+          }
+        }
         await turn('live_qa_studio_answer_1', 2, 'studio_answer', 'question', 1, 1)
-        await mark('live_qa_studio_silent_answer_2')
-        const before = await metrics()
-        const at = Date.now()
-        const advanced = await stepReady('question', 2)
-        if (!advanced.studio || advanced.asr !== before.asr || advanced.toolCalls !== before.toolCalls
-          || count('studio_answer_unanswered') !== 1 || count('studio_question_timeout') !== 1 || silenceElapsed('studio_question_timeout') < 29_900
-          || advanced.studio.silenceCues <= (before.studio?.silenceCues ?? 0)) throw Error('live_qa_studio_silence_flow')
-        report(`unanswered=1;elapsed_ms=${Date.now()-at};timeout_ms=${silenceElapsed('studio_question_timeout')};silence_cue=true;visitor_asr_unchanged=true;live_calls_unchanged=true`)
-        await turn('live_qa_studio_answer_3', 3, 'studio_answer', 'question', 3, 3)
-        await mark('live_qa_studio_answer_4')
-        await evaluate('return window.__ravenQa.speak(4)')
-        const painted = await wait(m => ['painting', 'reveal'].includes(m.studio?.view?.phase ?? '') && count('studio_painting_started') === 1, 50_000)
-        if (!painted.studio?.calls.some(c => c.stage === stage && c.name === 'studio_answer' && c.question === 4)
-          || count('studio_answer_recorded') !== 3 || count('studio_answer_unanswered') !== 1) throw Error('live_qa_studio_answers_missing')
-        report('answered=3;unanswered=1;painting_started=true')
-        await mark('live_qa_studio_reveal')
-        await wait(async m => m.studio?.view?.phase === 'reveal' && count('studio_image_ready') === 1
-          && await evaluate<boolean>(`const image=document.querySelector('.portrait-studio__image');return !!image?.complete&&image.naturalWidth>0&&image.getBoundingClientRect().width>0`), 190_000)
-        const revealed = await stepReady('reveal', 4)
-        if (!revealed.studio?.events.includes('ready')) throw Error('live_qa_studio_reveal_missing')
-        report('provider_image_ready=true;image_displayed=true;preference_question_played=true')
-        await mark('live_qa_studio_finish')
-        await evaluate('return window.__ravenQa.speak(5)')
-        const finished = await wait(m => m.released && input.runtime.snapshot().lifecycle === 'dormant', 60_000)
-        if (!finished.studio?.calls.some(c => c.stage === stage && c.name === 'studio_finish')
-          || !finished.studio.events.includes('keepsake_done') || !count('studio_completed')
-          || !count('studio_transfer_completed') || !count('sleep_farewell_completed')) throw Error('live_qa_studio_finish_missing')
-        report(`finished=true;keepsake=true;farewell=true;dormant=true;live_voice_reactions=${count('live_output_started')}`)
+        if (visual !== 'studio') {
+          await mark('live_qa_studio_silent_answer_2')
+          const before = await metrics()
+          const at = Date.now()
+          const advanced = await stepReady('question', 2)
+          if (!advanced.studio || advanced.asr !== before.asr || advanced.toolCalls !== before.toolCalls
+            || count('studio_answer_unanswered') !== 1 || count('studio_question_timeout') !== 1 || silenceElapsed('studio_question_timeout') < 29_900
+            || advanced.studio.silenceCues <= (before.studio?.silenceCues ?? 0)) throw Error('live_qa_studio_silence_flow')
+          report(`unanswered=1;elapsed_ms=${Date.now()-at};timeout_ms=${silenceElapsed('studio_question_timeout')};silence_cue=true;visitor_asr_unchanged=true;live_calls_unchanged=true`)
+          await turn('live_qa_studio_answer_3', 3, 'studio_answer', 'question', 3, 3)
+          await mark('live_qa_studio_answer_4')
+          await evaluate('return window.__ravenQa.speak(4)')
+          const painted = await wait(m => ['painting', 'reveal'].includes(m.studio?.view?.phase ?? '') && count('studio_painting_started') === 1, 50_000)
+          if (!painted.studio?.calls.some(c => c.stage === stage && c.name === 'studio_answer' && c.question === 4)
+            || count('studio_answer_recorded') !== 3 || count('studio_answer_unanswered') !== 1) throw Error('live_qa_studio_answers_missing')
+          report('answered=3;unanswered=1;painting_started=true')
+          await mark('live_qa_studio_reveal')
+          await wait(async m => m.studio?.view?.phase === 'reveal' && count('studio_image_ready') === 1
+            && await evaluate<boolean>(`const image=document.querySelector('.portrait-studio__image');return !!image?.complete&&image.naturalWidth>0&&image.getBoundingClientRect().width>0`), 190_000)
+          const revealed = await stepReady('reveal', 4)
+          if (!revealed.studio?.events.includes('ready')) throw Error('live_qa_studio_reveal_missing')
+          report('provider_image_ready=true;image_displayed=true;preference_question_played=true')
+          await mark('live_qa_studio_finish')
+          await evaluate('return window.__ravenQa.speak(5)')
+          const finished = await wait(m => m.released && input.runtime.snapshot().lifecycle === 'dormant', 60_000)
+          if (!finished.studio?.calls.some(c => c.stage === stage && c.name === 'studio_finish')
+            || !finished.studio.events.includes('keepsake_done') || !count('studio_completed')
+            || !count('studio_transfer_completed') || !count('sleep_farewell_completed')) throw Error('live_qa_studio_finish_missing')
+          report(`finished=true;keepsake=true;farewell=true;dormant=true;live_voice_reactions=${count('live_output_started')}`)
+        }
       }
       if ((await metrics()).studio?.miniCalls || count('memory_saved') || count('studio_revision_started')
         || count('studio_answer_replaced') || count('studio_speech_failed') || count('studio_speech_skipped')) throw Error('live_qa_studio_unexpected_side_effect')
@@ -500,6 +525,29 @@ export async function runLiveVoiceQa(input: Phase4QaInput): Promise<Phase4QaResu
           }) })
         }
       }
+    } else if (visual === 'camera' || visual === 'chat') {
+      stage = visual === 'camera' ? 'live_qa_camera' : 'live_qa_chat_photo'
+      const before = await metrics()
+      await evaluate('const q=window.__ravenQa;q.stage=q.live.stage="visual";return q.speak(0)')
+      await wait(async m => {
+        const events = reasons()
+        if (m.consent || m.toolCalls > 1) throw Error('live_qa_unexpected_permission_or_tool')
+        if (!m.acceptedOutputs || m.asr <= before.asr || m.stops <= before.stops) return false
+        if (visual === 'camera') {
+          return events.includes('camera_frame_captured') && await evaluate<boolean>(`const q=window.__ravenQa;
+            return q.images.length===1 && !q.audio && q.records.some(r=>r.stage==='visual' && r.role==='avatar'
+              && q.audibleResponses.has(r.responseId) && /藍|蓝|blue/i.test(r.text) && /黃|黄|yellow/i.test(r.text))`)
+        }
+        if (events.includes('image_camera_unavailable') || events.includes('image_auth_required') || events.includes('image_unavailable'))
+          throw Error('live_qa_chat_photo_unavailable')
+        return m.portrait && events.includes('image_photo_ready') && await evaluate<boolean>(`const q=window.__ravenQa;
+          const img=document.querySelector('.image-skill__art img');return img?.complete && img.naturalWidth>0
+            && q.imageReveals.length===1 && q.audibleResponses.has(q.imageReveals[0]) && !q.audio`)
+      }, visual === 'camera' ? 30_000 : 75_000)
+      const events = reasons()
+      if (events.filter(r => r === (visual === 'camera' ? 'camera_frame_captured' : 'image_photo_captured')).length !== 1)
+        throw Error('live_qa_capture_count')
+      report(`visual=${visual};calls=1;captures=1;permission=false;answer_played=true`)
     } else if (engineer) {
       stage = 'live_qa_engineer_enter'
       const baseline = await metrics()

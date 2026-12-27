@@ -672,43 +672,58 @@ describe('Phase 0 Task 8 Main boot and IPC RED contract', () => {
     await registered.control.stopAll()
     expect(youtube.stop).toHaveBeenCalledTimes(2)
   })
-  it('limits camera capture to the active Mirror session and drops frames after a session change', async () => {
-    vi.useFakeTimers()
-    try {
+  it('takes one camera still for the current view request and drops stale captures', async () => {
     const fixtures = makeTrackedRendererWindows(), events: MetadataEvent[] = []
     const snapshot = { ...createStartingSnapshot(), lifecycle: 'active', realtimeSessionId: 'camera-session', sessionGeneration: 3 }
     const bytes = Buffer.alloc(600_000, 0xff)
     bytes.set([0xff, 0xd8, 0xff]); bytes.set([0xff, 0xd9], bytes.length - 2)
     const frame = { dataUrl: `data:image/jpeg;base64,${bytes.toString('base64')}`, width: 1920, height: 1080 }
     const captureCamera = vi.fn(async () => frame)
-    const send = vi.fn(); fixtures.mirrorSender.send = send
     const registered = registerTestIpcHandlers({ ...makeLifecycleNeutralMetadataRuntime([], snapshot), getPublishedSceneConfigForRuntime: async () => ({}) } as never,
       fixtures.windows, events, undefined, { captureCamera })
     const handler = registered.handlers.get('mirror:capture-camera')!
     const event = { sender: fixtures.mirrorSender, senderFrame: fixtures.mirrorFrame }
     const identity = { realtimeSessionId: 'camera-session', sessionGeneration: 3 }
-    expect(await handler({ sender: fixtures.consoleSender, senderFrame: fixtures.consoleFrame }, identity)).toBeNull()
-    expect(await handler(event, { ...identity, path: '/private' })).toBeNull()
-    expect(await handler(event, { ...identity, sessionGeneration: 2 })).toBeNull()
-    expect(captureCamera).not.toHaveBeenCalled()
-    expect(await handler(event, identity)).toBeNull()
-    expect(events).toContainEqual(expect.objectContaining({ reason: 'camera_capture_permission_required' }))
-    const permit = async () => {
-      const image = registered.handlers.get('mirror:image-skill')!
-      const request = (request: unknown) => image(event, { request, identity })
-      expect(await request({ action: 'camera_permission', language: 'en' })).toMatchObject({ code: 'image_consent_pending' })
-      const consent = send.mock.calls.map(c => c[1]).filter(c => c.type === 'image_event' && c.event.event === 'consent').at(-1).event
-      await request({ action: 'consent_ready', ticket: consent.ticket })
-      await request({ action: 'photo_reply', ticket: consent.ticket, text: 'use my photo', itemId: 'yes' })
-      await vi.advanceTimersByTimeAsync(3000)
+    const request = (request: { action: string; language?: 'en' }) => registered.handlers.get('mirror:image-skill')!(event, { request, identity })
+    const reserve = async () => {
+      const reply = await request({ action: 'camera_view', language: 'en' })
+      expect(reply).toMatchObject({ status: 'accepted', code: 'image_camera_requested', runId: expect.any(String) })
+      return (reply as { runId: string }).runId
     }
-    await permit()
-    expect(await handler(event, identity) === frame).toBe(true)
-    expect(await handler(event, identity)).toBeNull()
+    expect(await handler(event, identity, 'unused')).toBeNull()
+    expect(events).toContainEqual(expect.objectContaining({ reason: 'camera_capture_request_required' }))
+    const oldId = await reserve()
+    const runId = await reserve()
+    expect(await handler({ sender: fixtures.consoleSender, senderFrame: fixtures.consoleFrame }, identity, runId)).toBeNull()
+    expect(await handler(event, { ...identity, path: '/private' }, runId)).toBeNull()
+    expect(await handler(event, { ...identity, sessionGeneration: 2 }, runId)).toBeNull()
+    expect(await handler(event, identity, oldId)).toBeNull()
+    expect(captureCamera).not.toHaveBeenCalled()
+    expect(await handler(event, identity, runId) === frame).toBe(true)
+    expect(await handler(event, identity, runId)).toBeNull()
     expect(captureCamera).toHaveBeenCalledOnce()
-    await permit()
-    captureCamera.mockImplementation(async () => { snapshot.sessionGeneration++; return frame })
-    expect(await handler(event, identity)).toBeNull()
+
+    let resolveFirst!: (value: typeof frame) => void
+    captureCamera.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
+    const lateId = await reserve()
+    const late = handler(event, identity, lateId)
+    await vi.waitFor(() => expect(captureCamera).toHaveBeenCalledTimes(2))
+    expect(await handler(event, identity, lateId)).toBeNull()
+    expect(await request({ action: 'camera_view', language: 'en' })).toMatchObject({ code: 'image_busy' })
+    await request({ action: 'dismiss' })
+    const queued = handler(event, identity, await reserve())
+    await request({ action: 'dismiss' })
+    const next = handler(event, identity, await reserve())
+    expect(captureCamera).toHaveBeenCalledTimes(2)
+    resolveFirst({ ...frame })
+    expect(await late).toBeNull()
+    expect(await queued).toBeNull()
+    expect(await next === frame).toBe(true)
+    expect(captureCamera).toHaveBeenCalledTimes(3)
+
+    const lastId = await reserve()
+    captureCamera.mockImplementationOnce(async () => { snapshot.sessionGeneration++; return frame })
+    expect(await handler(event, identity, lastId)).toBeNull()
     expect(JSON.stringify(events)).not.toContain('data:image')
     expect(events).toContainEqual(expect.objectContaining({ reason: 'camera_capture_session_stale' }))
     const check = registered.handlers.get('console:check-camera')!
@@ -716,7 +731,6 @@ describe('Phase 0 Task 8 Main boot and IPC RED contract', () => {
     const checked = await check({ sender: fixtures.consoleSender, senderFrame: fixtures.consoleFrame })
     expect(checked).toEqual({ ok: true, value: { status: 'ready', width: 1920, height: 1080 } })
     expect(JSON.stringify(checked)).not.toContain('data:image')
-    } finally { vi.useRealTimers() }
   })
   it('gates preview by command, revokes pending frames and serializes full-resolution capture', async () => {
     const fixtures = makeTrackedRendererWindows(), events: MetadataEvent[] = []
@@ -768,7 +782,7 @@ describe('Phase 0 Task 8 Main boot and IPC RED contract', () => {
     expect(await preview(mirror, identity)).toBeNull()
     finish(frame)
     expect(await check).toEqual({ ok: true, value: { status: 'ready', width: frame.width, height: frame.height } })
-    expect(await registered.handlers.get('mirror:capture-camera')!(mirror, identity)).toBeNull()
+    expect(await registered.handlers.get('mirror:capture-camera')!(mirror, identity, 'unused')).toBeNull()
     const revoked = preview(mirror, identity)
     expect(await command(mirror, identity, '退出工程模式')).toBe(true)
     expect(await preview(mirror, identity)).toBeNull()

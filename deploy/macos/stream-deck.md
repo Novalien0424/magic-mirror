@@ -49,6 +49,17 @@ The app sends the selected photo to the OpenAI Images API and keeps the photo an
 artwork in memory. Revisions use the displayed artwork. The mode requires the
 avatar’s Image generation skill and uses the app’s OpenAI API account. Interactive
 Studio keeps its existing ChatGPT sign-in.
+
+In MIRROR CHAT, a visual question sends a fresh still to the conversation
+service. A request to draw the guest uses a fresh reference unless the guest
+asks for a description alone. In STUDIO, a requested photo or retake replaces
+the reference for the first painting and keeps the current question open.
+Both modes use the Studio image service for artwork. Tell guests about this
+processing before use. The avatar skips camera approval questions and
+countdowns. Cancelling a request drops pending results. The mirror does
+not record video. Clear requests to play existing videos go straight to
+playback. When several titles match, the avatar may ask which one to play.
+
 STUDIO likewise returns from Desktop or the loop to the avatar,
 then selects Interactive Studio mode: the mirror now wakes to the avatar's Studio
 wake phrase (default 「招喚渡鴉使者」), runs the studio and ends each visit with the

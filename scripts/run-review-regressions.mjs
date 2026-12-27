@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const suites = [
   'renderer/console/field-help-coverage', 'renderer/mirror/image-skill-layer', 'unit/realtime-session-studio',
+  'unit/avatar-prompt', 'unit/realtime-session-adapter', 'unit/realtime-session-start-bridge', 'unit/realtime-tools',
   'unit/boot-runtime', 'unit/realtime-runtime-owner', 'unit/realtime-runtime-dependencies',
   'unit/mirror-projection', 'unit/wake-tuning-ui', 'main/wake/runtime-config', 'main/wake/calibration',
   'unit/live-voice-qa', 'unit/raven-conversation-probe', 'unit/airfoil-route', 'unit/shared-music-output',

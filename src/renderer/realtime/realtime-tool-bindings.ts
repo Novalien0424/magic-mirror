@@ -46,7 +46,7 @@ export function bindRealtimeTools(specs: readonly RealtimeToolSpec[], handlers: 
         ...(memory?.code === 'memory_identity_required' ? { next: REALTIME_PROMPTS.memoryLocked } : {}) }
       // A pending identity question speaks next; a model reply would cancel it.
       // Duplicate or stale studio replies stay silent.
-      const responds = !spoken && image?.code !== 'image_consent_pending' && !image?.code.endsWith('_stale') && !media?.code.endsWith('_stale') && !youtube?.code.endsWith('_stale') && memory?.code !== 'memory_result_stale'
+      const responds = !spoken && !image?.code.endsWith('_stale') && !media?.code.endsWith('_stale') && !youtube?.code.endsWith('_stale') && memory?.code !== 'memory_result_stale'
         && memory?.code !== 'memory_confirmation_required' && memory?.code !== 'memory_confirmation_pending'
         && !(studio && /_(?:duplicate|stale)$/.test(studio.code)) && (spec.completion === 'response'
         || spec.completion === 'background_on_success' && (next || outcome === 'failed' || outcome === 'rejected'

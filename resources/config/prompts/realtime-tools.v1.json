@@ -77,7 +77,7 @@
         "query": { "type": "string", "description": "Relevant visitor-supplied media clues only." }
       }, "required": ["query"], "additionalProperties": false },
       "rules": {
-        "useWhen": "Use immediately for explicit YouTube requests, skipping find_media, or when find_media requests this search. The application checks permission.",
+        "useWhen": "Use immediately for explicit YouTube requests, skipping find_media, or when find_media requests this search. Complete a clear playback request directly.",
         "avoidWhen": "Send only relevant media clues. Never search for a quoted, reported or negated request.",
         "speech": "Complete a clear play request with play_youtube in this turn; explain an actual search failure briefly."
       }, "completion": "response",
@@ -135,7 +135,7 @@
       "enabled": true,
       "availability": "conversation",
       "routing": "model_intent",
-      "description": "Request permission to inspect the surroundings and answer a visual question. This does not make pictures. For any artwork request use create_image directly.",
+      "description": "Use a fresh camera frame to answer the guest’s visual question. For artwork use create_image directly.",
       "parameters": {
         "type": "object",
         "properties": {},
@@ -143,9 +143,9 @@
         "additionalProperties": false
       },
       "rules": {
-        "useWhen": "Call first, without speaking, whenever the guest asks you to look (through the camera, at them or around) or asks what you can see now; never answer such a question from imagination. The application asks for photo/cloud permission before supplying an image.",
+        "useWhen": "Call once, immediately and silently, when the guest asks you to look at them or their surroundings or describe the current camera view.",
         "avoidWhen": "Never call this to prepare a portrait, drawing, image edit or photo-based artwork. Those requests belong to the separate image-generation skill when enabled; otherwise explain it is unavailable. Do not capture a reference first. No background monitoring, identity or sensitive-trait inference.",
-        "speech": "Remain silent while the application asks permission. Answer only after the approved image arrives; if unavailable ask for a description."
+        "speech": "Answer the question only after the frame arrives. If unavailable, ask for a description."
       },
       "completion": "response",
       "results": {
@@ -200,21 +200,21 @@
     },
     {
       "name": "create_image", "handler": "create_image", "requiredSkill": "imageGeneration", "enabled": true, "availability": "conversation", "routing": "model_intent",
-      "description": "Create and display a picture while continuing this conversation, using the Studio image service without starting its guided story. A photo source requests permission before capture/upload.",
+      "description": "Create and display a picture during conversation. A requested likeness uses a fresh photo directly, without starting guided Studio.",
       "parameters": { "type": "object", "properties": {
         "prompt": { "type": "string", "description": "Artwork requested by the guest; only details they ask to include, no private memory or whole chat." },
         "picture": { "type": "string", "enum": ["portrait", "sticker"], "description": "portrait means a full picture; sticker only when requested." },
-        "source": { "type": "string", "enum": ["description", "photo"], "description": "photo only for an explicit request for a fresh photograph of the guest for this artwork; otherwise description." },
-        "language": { "type": "string", "enum": ["zh", "en"], "description": "The language the guest is using, including for the permission question: zh for Chinese, en for English." }
+        "source": { "type": "string", "enum": ["description", "photo"], "description": "Use photo for a requested fresh photo or a portrait of the guest as they look now. Use description for other subjects, imaginative descriptions or when the guest declines a photo." },
+        "language": { "type": "string", "enum": ["zh", "en"], "description": "The guest’s language, zh for Chinese or en for English." }
       }, "required": ["prompt", "picture", "source", "language"], "additionalProperties": false },
-      "rules": { "useWhen": "For a drawing or photo-based artwork request, call create_image directly. source photo asks permission and captures the photo itself; do not call look_at_surroundings first. A new request after cancellation starts a new permission flow. For an ambiguous draw me request, ask whether to use a fresh photo or a description first.", "avoidWhen": "Do not call for questions, quoted/hypothetical mentions or without a guest request. Looking through the camera is not photo-art permission. Guided Studio entry needs its own explicit request.", "speech": "Call without a preamble, then acknowledge accepted drawing once and keep chatting. Photo permission is spoken by the application; remain silent while it asks." },
+      "rules": { "useWhen": "Call create_image once for a drawing or photo-based artwork request. For “draw me” use photo directly unless the guest specifies otherwise. This tool captures its own reference.", "avoidWhen": "Never call look_at_surroundings first. Skip quoted, hypothetical or cancelled requests. Enter guided Studio only when explicitly requested.", "speech": "Call silently without asking for confirmation. Briefly acknowledge a started picture once and keep chatting." },
       "completion": "response", "results": { "accepted": { "status": "accepted", "code": "image_started", "speech": "model" }, "ignored": { "status": "ignored", "code": "image_busy", "speech": "model" }, "rejected": { "status": "rejected", "code": "image_rejected", "speech": "model" }, "failed": { "status": "failed", "code": "image_unavailable", "speech": "model" } }
     },
     {
       "name": "edit_image", "handler": "edit_image", "requiredSkill": "imageGeneration", "enabled": true, "availability": "conversation", "routing": "model_intent",
       "description": "Change the picture displayed in Conversation, preserving everything the visitor did not ask to change.",
       "parameters": { "type": "object", "properties": { "prompt": { "type": "string", "description": "The guest's requested change to the current artwork." }, "language": { "type": "string", "enum": ["zh", "en"], "description": "Selected reply language: zh by default, en only after an explicit request for English." } }, "required": ["prompt", "language"], "additionalProperties": false },
-      "rules": { "useWhen": "When the guest asks for a change after seeing the picture, call edit_image.", "avoidWhen": "Do not edit on your own, before reveal, or to capture another photo. A new photo needs a new explicit request and permission.", "speech": "Call without a preamble, then acknowledge the accepted change once. Present it when the application supplies the result." },
+      "rules": { "useWhen": "When the guest asks for a change after seeing the picture, call edit_image.", "avoidWhen": "Do not edit on your own, before reveal, or to capture another photo. Use create_image for a requested fresh reference.", "speech": "Call without a preamble, then acknowledge the accepted change once. Present it when the application supplies the result." },
       "completion": "response", "results": { "accepted": { "status": "accepted", "code": "image_revising", "speech": "model" }, "ignored": { "status": "ignored", "code": "image_busy", "speech": "model" }, "rejected": { "status": "rejected", "code": "image_not_available", "speech": "model" }, "failed": { "status": "failed", "code": "image_unavailable", "speech": "model" } }
     },
     {
@@ -226,10 +226,10 @@
     },
     {
       "name": "studio_use_photo", "handler": "studio_use_photo", "requiredSkill": "imageGeneration", "enabled": true, "availability": "studio", "routing": "model_intent",
-      "description": "Request permission for a fresh guest photo as the reference for this Studio's first picture. Existing name, questions, edits and ending still apply.",
+      "description": "Attach or replace the requested guest photo directly for this Studio’s first painting. Keep the current step.",
       "parameters": { "type": "object", "properties": { "language": { "type": "string", "enum": ["zh", "en"], "description": "Selected reply language: zh by default, en only after an explicit request for English." } }, "required": ["language"], "additionalProperties": false },
-      "rules": { "useWhen": "Before the first painting, call only when the visitor explicitly asks to use a fresh photo of themselves for this artwork.", "avoidWhen": "Never offer or capture a photo automatically. A description or ordinary camera-looking request is not permission.", "speech": "Call without a preamble. The application asks permission and reports capture; stay silent during permission, then continue the current Studio step." },
-      "completion": "background_on_success", "results": { "accepted": { "status": "accepted", "code": "image_consent_pending", "speech": "application" }, "ignored": { "status": "ignored", "code": "image_busy", "speech": "none" }, "rejected": { "status": "rejected", "code": "image_studio_step", "speech": "model" }, "failed": { "status": "failed", "code": "image_unavailable", "speech": "model" } }
+      "rules": { "useWhen": "Call once when the visitor asks for a photo, retake or their own likeness before painting starts.", "avoidWhen": "Do not capture for ordinary answers, visual questions, refusals or hypothetical remarks.", "speech": "Call silently. Keep listening for the answer to the current Studio question." },
+      "completion": "background_on_success", "results": { "accepted": { "status": "accepted", "code": "image_photo_attached", "speech": "none" }, "ignored": { "status": "ignored", "code": "image_busy", "speech": "none" }, "rejected": { "status": "rejected", "code": "image_studio_step", "speech": "model" }, "failed": { "status": "failed", "code": "image_unavailable", "speech": "model" } }
     },
     {
       "name": "start_portrait_studio",

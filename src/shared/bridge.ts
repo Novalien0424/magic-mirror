@@ -289,7 +289,7 @@ export interface MirrorBridge extends SharedRendererBridge {
   imageSkill?(request: import('./image-skill').ImageSkillRequest, identity: RealtimeSessionIdentity): Promise<import('./image-skill').ImageSkillReply>
   findMedia?(request: import('./media-discovery').MediaDiscoveryRequest, identity: RealtimeSessionIdentity): Promise<import('./media-discovery').MediaDiscoveryReply>
   searchYoutube?(request: import('./youtube-search').YoutubeSearchRequest, identity: RealtimeSessionIdentity): Promise<import('./youtube-search').YoutubeSearchReply>
-  captureCamera(identity: RealtimeSessionIdentity): Promise<import('./camera-tracking').CameraSnapshot | null>
+  captureCamera(identity: RealtimeSessionIdentity, runId: string): Promise<import('./camera-tracking').CameraSnapshot | null>
   setDeveloperMode(identity: RealtimeSessionIdentity, transcript: string): Promise<boolean>
   readDeveloperFrame(identity: RealtimeSessionIdentity): Promise<import('./camera-tracking').CameraSnapshot | null>
   reportAvatarRuntime(snapshot: AvatarRuntimeSnapshot): void
