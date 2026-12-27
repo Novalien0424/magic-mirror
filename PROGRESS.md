@@ -1,77 +1,46 @@
-# Magic Mirror — current handoff, 2026-12-26
+# Magic Mirror — current handoff, 2026-12-27
 
 ## Current delivery
 
-The runtime and QA fixes are in `6c1ed2b`. The canonical field checkout is `/Users/novalien0424/magic-mirror` on
-`field/macmini-deploy`. The [runtime review](docs/testing/runtime-review-2026-12-26.md)
-maps 15 findings and the developer-preview access check to implementation and QA.
-Run `npm run test:review` for the 17 focused suites. See the
-[previous handoff](docs/archive/progress-before-runtime-review-2026-12-26.md)
-for the full delivery history, earlier failures and field evidence.
+The runtime changes are in `732ead2`. The canonical Mac checkout is `/Users/novalien0424/magic-mirror` on
+`field/macmini-deploy`. See the [field checks](docs/testing/wake-and-playback-2026-12-27.md)
+and [previous handoff](docs/archive/progress-before-wish-flow-2026-12-27.md).
 
-- Wake waits for a retiring worker to exit. Live releases the previous microphone's
-  cloned tracks before replacement. A stalled Studio reply expires.
-- Import status and cancellation follow the selected person and avatar. Explicit
-  saves reactivate superseded facts. Dependency checks reuse results within each read.
-- Quoted titles do not request playback. Music startup uses bounded metadata work
-  and honors STOP while waiting. Stream Deck readiness reads new markers only.
-- Console validates inherited Studio wake phrases when the package changes and
-  retries status reads. Main checks access to each developer preview. Full HD
-  preview uses one quarter of the source pixels. Photos retain full resolution.
-
-**December 25 behavior retained.** Magic Mirror defaults to 魔鏡阿魔鏡, configured
-separately from Conversation and Studio in the avatar editor. During an active Magic
-visit, 進入工程模式 opens local USB framing with subject, neighbors, source face
-dimensions and crop. 退出工程模式 or sleep clears it. Voice stays mounted.
-The preview does not authorize a photo.
+- Conversation, Magic Mirror and Studio have separate phrase-bound tuning.
+  The installed Raven profile uses a Magic-only adjustment. A microphone
+  timeout now blocks reacquisition until the late request is cleaned up.
+- Wake Magic Mirror with 魔鏡阿魔鏡. A wish or the classic question starts
+  the portrait directly. A text-free shimmer surrounds the live avatar until
+  the picture loads. Camera frames stay in RAM and the selected still goes to
+  OpenAI for the requested transformation. Give guests notice before entry.
+  Conversation and Studio retain their existing permission flows.
+- In an active Magic visit, 進入工程模式 shows framing above the portrait.
+  退出工程模式 returns to the artwork. Ending a visit clears the preview.
+  The production preview has no save function.
+- `npm run test:review` now runs 33 focused suites. Profiles and both
+  operator loops passed on the Mac. Automatic device routing through Airfoil
+  was present during loop playback. No synchronization settings changed.
 
 ## QA and runtime
 
-**23:56 Taipei.** The deployed build fingerprint, four native signatures and
-installed LaunchAgent settings matched the field checkout. Electron is stopped
-and the app and QA jobs are unloaded. The next operator start uses this build.
+Both typechecks, 800 focused tests and 3,346 full-suite tests passed.
+Ten opt-in tests were skipped in the full run. Real API tests covered a direct transformation, the
+classic question, Mandarin and English conversation, Studio silence and spoken Engineer entry and exit.
+Both portraits passed with one wish, one edit and no on-screen text.
+The new wake checks require a complete opening and visible mouth movement.
 
-The [live API checks](docs/testing/runtime-review-2026-12-26.md#live-api-checks)
-covered five isolated sessions on `57aa55f`. Consent, portrait rendering,
-Studio silence and shutdown passed. The English switch failed once and passed
-on the unchanged retry. Keep both results and check language selection and
-spoken output separately in the next live evaluation.
+At 15:57 Taipei the production app and isolated QA jobs were unloaded.
+The TV went to standby after STOP. The build fingerprint, four native helper
+signatures and LaunchAgent plist matched. Airfoil retained four connected
+outputs and the calibrated Jabra, A1 and Edifier levels were restored.
+The temporary personal fixture test saved zero photos and its writer was
+removed. No manual session is pending.
 
-**22:25 Taipei.** The final full run on `6c1ed2b` passed 3,311 tests with
-ten opt-in skips. Both typechecks, the rebuilt output stamp, all four native
-helper signatures and installed LaunchAgent configuration passed verification.
-No camera or music worker remained.
-Jabra and A1 read back at 79.9% and 60% after restoration.
+## Remaining field checks
 
-Both typechecks passed. The initial cold-cache run found a pre-paint black
-frame in the offline video probe. After the harness fix, the focused suite
-passed and the complete cold-cache rerun including synthetic native wake replay
-passed 3,310 tests with ten opt-in tests skipped. See the
-[QA report](docs/testing/runtime-review-2026-12-26.md) for Electron results.
-
-Seven isolated Electron modes passed, including 42 profile checks, 24 Studio
-checks, ten memory checks, 38 Console checks, portrait scenes, media and five
-native MusicLoop cases. The first profile run missed keyboard focus. The
-focused music run needed the production speaker route allowance. Both reruns
-passed. The full operator-window run remains open after two exits with code 2.
-The Console was on the correct display but never gained keyboard focus. macOS
-UserNotificationCenter remained foreground during verification. No system
-notification was answered. Repeat `node scripts/run-phase4-qa.mjs --operator-loop`
-on a clear desktop. Keep the two failed runs.
-
-Airfoil readback timed out. Its UI listed both Edifiers connected at 49.9%.
-The test logs show direct playback and route timeouts. Check Airfoil control
-and speaker sync at the venue. Do not infer acoustic or AirPlay acceptance.
-
-## Next work / unresolved boundaries
-
-- Verify spoken wake in all three modes, developer framing and ongoing speech with
-  consenting people, including more than one person in view. Verify sustained
-  recovery on the deployed microphone and real provider behavior.
-- Check the physical Stream Deck Neo keys and page retention, the TV picture on
-  cold start and speaker arrival during real music. The A1 has a deliberate
-  6.5 minute Bluetooth delay after reboot. Verify charger, cable and auto-sleep.
-- Follow [open work](TODO.md) and the [previous field notes](docs/archive/progress-before-runtime-review-2026-12-26.md#next-work--unresolved-boundaries)
-  for Wi-Fi multicast loss, the Edifiers and acoustic sync. Firewall fault
-  injection and louder speaker measurements still require separate approval.
+- Repeat normal-volume starts across representative visitors and real noise.
+  A synthetic detection gain came with one extra close-sounding false hit.
+- Check physical speaker arrival and alignment, the Stream Deck hardware,
+  and cold TV startup. The A1 has a deliberate 6.5 minute Bluetooth settle
+  period after reconnecting. See [open work](TODO.md) and [earlier field notes](docs/archive/progress-before-wish-flow-2026-12-27.md#next-work--unresolved-boundaries).
   Avoid System Information and `system_profiler` on this Mac.

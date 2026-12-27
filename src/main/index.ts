@@ -2015,7 +2015,7 @@ void app.whenReady().then(async () => {
         return Promise.resolve(qaPortraitFixture)
       })()
       : phase4QaEnabled && process.env['MIRROR_RAVEN_CONVERSATION_QA'] === '1' && !physicalDeviceQa && !nativeCameraJourneyQa
-      ? windows.get('mirror')!.webContents.executeJavaScript(['image_skill', 'portrait_studio', 'live_magic', 'live_astronaut'].includes(process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] ?? '')
+      ? windows.get('mirror')!.webContents.executeJavaScript(['image_skill', 'portrait_studio', 'live_magic', 'live_engineer', 'live_astronaut'].includes(process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] ?? '')
         ? `(()=>{const c=document.createElement('canvas');c.width=1920;c.height=1080;const x=c.getContext('2d');x.fillStyle='#e8e0d2';x.fillRect(0,0,1920,1080);x.fillStyle='#354e84';x.fillRect(660,760,600,320);x.fillStyle='#d8a278';x.beginPath();x.ellipse(960,450,220,300,0,0,Math.PI*2);x.fill();x.fillStyle='#30271f';for(const cx of [880,1040]){x.beginPath();x.arc(cx,410,22,0,Math.PI*2);x.fill()}x.strokeStyle='#713e36';x.lineWidth=16;x.beginPath();x.arc(960,530,85,0,Math.PI);x.stroke();return {dataUrl:c.toDataURL('image/jpeg',.95),width:1920,height:1080,faceCount:1,faces:[{x:0.39,y:0.15,width:0.22,height:0.53}]}})()`
         : `(()=>{const c=document.createElement('canvas');c.width=640;c.height=480;const x=c.getContext('2d');x.fillStyle='white';x.fillRect(0,0,640,480);x.fillStyle='blue';x.fillRect(60,140,160,160);x.fillStyle='yellow';x.beginPath();x.arc(460,220,80,0,Math.PI*2);x.fill();return {dataUrl:c.toDataURL('image/jpeg',.8),width:640,height:480}})()`)
       : (cameraTracking?.capture(preview) ?? Promise.resolve(null)).then(frame => {

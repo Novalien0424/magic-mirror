@@ -254,7 +254,8 @@ export async function runLiveVoiceQa(input: Phase4QaInput): Promise<Phase4QaResu
   const studio = process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_studio_silent' ? 'silent'
     : process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_studio' ? 'active' : false
   const maxActive = studioLimit(studio)
-  const magic = astronaut || process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_magic'
+  const engineer = process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_engineer'
+  const magic = engineer || astronaut || process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] === 'live_magic'
   if (process.platform !== 'darwin' || process.env['MIRROR_RAVEN_CONVERSATION_QA'] !== '1'
     || !magic && !youtube && !studio && process.env['MIRROR_RAVEN_CONVERSATION_QA_SCENARIO'] !== 'live_voice'
     || process.env['MIRROR_QA_PHYSICAL_DEVICES'] === '1' || process.env['MIRROR_QA_NATIVE_CAMERA'] === '1'
@@ -322,7 +323,7 @@ export async function runLiveVoiceQa(input: Phase4QaInput): Promise<Phase4QaResu
       '我想多陪伴家人，也想獨自去遠方旅行，但是假期很有限。',
       '我希望生活裡多一點安靜和自由。',
       '我喜歡，謝謝你，不需要修改了。',
-    ] : youtubeZh ? ['請幫我在 YouTube 上播放十秒倒數計時影片。'] : youtube ? ['Please play a 10 second countdown timer video on YouTube.', ...(room ? ['明天見吧。'] : [])] : astronaut ? ['我想變成一位太空人。'] : magic ? ['魔鏡魔鏡，誰是世界上最美的人？'] : ['魔鏡，你叫什麼名字？請用你平常的口吻介紹自己。', '請從現在開始用英文回答我，並用一句英文向我打招呼。'])
+    ] : youtubeZh ? ['請幫我在 YouTube 上播放十秒倒數計時影片。'] : youtube ? ['Please play a 10 second countdown timer video on YouTube.', ...(room ? ['明天見吧。'] : [])] : engineer ? ['進入工程模式。', '退出工程模式。'] : astronaut ? ['我想變成一位太空人。'] : magic ? ['魔鏡魔鏡，誰是世界上最美的人？'] : ['魔鏡，你叫什麼名字？請用你平常的口吻介紹自己。', '請從現在開始用英文回答我，並用一句英文向我打招呼。'])
     // Two different Mandarin voice profiles and speaking rates overlap on
     // the same virtual microphone, independent of the English requester.
     if (room) speech.push(...await synthesize(['我先走了。'], { language: 'zh-CN', rate: 0.44 }))
@@ -499,6 +500,25 @@ export async function runLiveVoiceQa(input: Phase4QaInput): Promise<Phase4QaResu
           }) })
         }
       }
+    } else if (engineer) {
+      stage = 'live_qa_engineer_enter'
+      const baseline = await metrics()
+      const visible = () => evaluate<boolean>(`const el=document.querySelector('.developer-preview[data-ready="true"] canvas')
+        return !!el && el.width>0 && el.height>0 && el.getBoundingClientRect().width>0`)
+      await evaluate('return window.__ravenQa.speak(0)')
+      const entered = await wait(async m => m.asr > baseline.asr && await visible(), 15_000)
+      report('preview=true;synthetic_camera=true')
+      stage = 'live_qa_engineer_hold'
+      for (let n = 0; n < 10; n++) {
+        await delay(1000)
+        if (!await visible()) throw Error('live_qa_engineer_preview_lost')
+      }
+      report('preview_continuous_ms=10000')
+      stage = 'live_qa_engineer_exit'
+      await evaluate('return window.__ravenQa.speak(1)')
+      const exited = await wait(async m => m.asr > entered.asr && await evaluate<boolean>("return !document.querySelector('.developer-preview')"), 15_000)
+      if (exited.toolCalls || exited.consent || reasons().includes('image_photo_captured')) throw Error('live_qa_engineer_unexpected_action')
+      report('preview=false;session_active=true;portrait_calls=0')
     } else if (magic) {
       stage = 'live_qa_portrait'
       const baseline = await metrics()
