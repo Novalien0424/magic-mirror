@@ -94,3 +94,60 @@ did not produce an eligible capture before the operator switched to automated
 testing. These visits used Console start. They do not establish normal-volume
 wake reliability. The temporary capture implementation was removed and is
 absent from the deployed build.
+
+## Voice mode volume contract and field verification
+
+The [speaker calibration](../../DECISIONS.md#2026-11-07--speakers-calibrated-to-the-jabra-owner-ruling)
+and [call volume investigation](jabra-call-volume-2026-11-08.md) distinguish
+media playback, Jabra call volume and microphone input gain. The December 13
+owner change sets A1 to 60%. Use the installed calibration file for levels.
+See [mode defaults](../../deploy/macos/stream-deck.md#speaker-levels-calibrated-2026-11-07).
+
+The old Magic Mirror and Studio button paths explicitly skipped the
+normal-output reset. Starting from a 1% test level, both left the Jabra at
+0.97% while listening. START restored 79.91%, which the next Magic Mirror
+selection inherited. This identified a speaker inconsistency. It does not
+explain why a particular spoken wake attempt missed.
+
+After `9668a7d`, the Mac button scripts ran in sequence from STOP. Before
+each press the quiet QA helper reduced speaker output to 1%. The test
+observed the actual mode acknowledgement, dormant wake data, avatar gain
+and CoreAudio readback. Temporary script setup errors were corrected before
+the successful sequence. No changes were made to microphone gain or detector
+tuning during this investigation.
+
+| Selection | Jabra output before → after | Avatar gain | Mic input | Wake blocks | Latest block age |
+| --- | --- | --- | --- | --- | --- |
+| Magic Mirror from STOP | 0.97% → 79.91% | 100% | 57.14% | 94 | 373 ms |
+| Interactive Studio | 0.97% → 79.91% | 100% | 57.14% | 75 | 503 ms |
+| Mirror Chat | 0.97% → 79.91% | 100% | 57.14% | 78 | 266 ms |
+| Magic Mirror again | 0.97% → 79.91% | 100% | 57.14% | 75 | 357 ms |
+
+A separate silent one-shot LaunchAgent drove the production call-level
+controller through three activations with the real Chromium Jabra input and
+echo cancellation. The installed helper read an unmuted 79.91% on each.
+All three were already at target, so they required zero corrective writes.
+The regression tests cover a helper that finishes before activation, a
+second selection during an earlier reset and a failed helper. An older
+reset cannot clear the newer selection. Once a selection is covered,
+later visits preserve physical-button adjustments.
+
+The shell-launched browser meter reported zeros during a quiet synthetic
+stimulus. Under the Mac LaunchAgent, input was nonzero with both default
+and explicit Jabra output routing. The diagnostics used different launch
+contexts and uncontrolled room noise. Those peak values cannot measure
+relative sensitivity. In two isolated runs with Jabra as the default
+output, the output rose to 75.24% during microphone opening. It stayed at
+0.97% in the initial shared-output test. Input gain remained 57.14%.
+The 1% diagnostic cannot establish normal-volume acoustic wake accuracy.
+The operator loops intentionally release the mic for Airfoil playback.
+Neither source volume, Airfoil delays nor the speaker calibration file changed.
+
+On `9668a7d`, both typechecks passed. The focused run passed 960 tests
+in 39 files. The full run with native replay and Electron smoke passed
+3,353 tests in 243 files and skipped ten tests in nine files. After the
+run, both Edifiers still had the quiet QA setting of 1% in Airfoil.
+They were restored to 50% and verified alongside A1 at 60% and Jabra at
+79.91%. All four Airfoil outputs were connected. The production rebuild,
+build fingerprint, native signatures and installed LaunchAgent checks
+passed. The app remained stopped after QA.

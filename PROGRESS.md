@@ -2,10 +2,16 @@
 
 ## Current delivery
 
-The runtime changes are in `732ead2`. The canonical Mac checkout is `/Users/novalien0424/magic-mirror` on
+The voice-level fix is in `9668a7d` and the portrait flow is in `732ead2`.
+The canonical Mac checkout is `/Users/novalien0424/magic-mirror` on
 `field/macmini-deploy`. See the [field checks](docs/testing/wake-and-playback-2026-12-27.md)
 and [previous handoff](docs/archive/progress-before-wish-flow-2026-12-27.md).
 
+- Mirror Chat, Magic Mirror and Studio buttons now restore the same calibrated
+  Jabra output (80%) and rearm call volume. Avatar volume defaults to 100%.
+  All four button checks, including a return to Magic Mirror, restored
+  79.91% from 0.97% with fresh wake data and unchanged 57.14% input gain.
+  See the [mode defaults](deploy/macos/stream-deck.md#speaker-levels-calibrated-2026-11-07).
 - Conversation, Magic Mirror and Studio have separate phrase-bound tuning.
   The installed Raven profile uses a Magic-only adjustment. A microphone
   timeout now blocks reacquisition until the late request is cleaned up.
@@ -17,19 +23,21 @@ and [previous handoff](docs/archive/progress-before-wish-flow-2026-12-27.md).
 - In an active Magic visit, 進入工程模式 shows framing above the portrait.
   退出工程模式 returns to the artwork. Ending a visit clears the preview.
   The production preview has no save function.
-- `npm run test:review` now runs 33 focused suites. Profiles and both
+- `npm run test:review` now runs 39 focused suites. Profiles and both
   operator loops passed on the Mac. Automatic device routing through Airfoil
   was present during loop playback. No synchronization settings changed.
 
 ## QA and runtime
 
-Both typechecks, 800 focused tests and 3,346 full-suite tests passed.
-Ten opt-in tests were skipped in the full run. Real API tests covered a direct transformation, the
+Both typechecks, 960 focused tests and 3,353 full-suite tests passed.
+The full run included native replay and Electron smoke and skipped ten opt-in tests.
+Three Chromium mic openings verified unmuted Jabra call output at 79.91%.
+Earlier real API tests covered a direct transformation, the
 classic question, Mandarin and English conversation, Studio silence and spoken Engineer entry and exit.
 Both portraits passed with one wish, one edit and no on-screen text.
 The new wake checks require a complete opening and visible mouth movement.
 
-At 15:57 Taipei the production app and isolated QA jobs were unloaded.
+At 17:12 Taipei the production app and isolated QA jobs were unloaded.
 The TV went to standby after STOP. The build fingerprint, four native helper
 signatures and LaunchAgent plist matched. Airfoil retained four connected
 outputs and the calibrated Jabra, A1 and Edifier levels were restored.
