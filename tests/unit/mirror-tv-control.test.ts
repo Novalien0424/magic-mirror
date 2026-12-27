@@ -296,12 +296,11 @@ describe('combined Stream Deck sequence', () => {
     expect(io.order).toEqual(['start', 'ready', 'studio', 'awake'])
     expect(io.mode).toHaveBeenCalledExactlyOnceWith('studio')
   })
-  it.each(['started', 'already_on'])('selects acknowledged original Magic Mirror in the %s app without resetting volume', async app => {
-    const io = { ...control(app), resetAudio: vi.fn(async () => 'jabra_output_70') }
+  it.each(['started', 'already_on'])('selects acknowledged original Magic Mirror in the %s app before waking HDMI', async app => {
+    const io = control(app)
     expect(await operateMirrorControl('magic', io)).toEqual({ app, mode: 'success', modeReason: 'magic_ready', tv: 'tv_awake', outcome: 'magic_ready' })
     expect(io.order).toEqual(['start', 'ready', 'magic', 'awake'])
     expect(io.mode).toHaveBeenCalledExactlyOnceWith('magic')
-    expect(io.resetAudio).not.toHaveBeenCalled()
   })
   it('rejects an unknown control before touching the app, mailbox or TV', async () => {
     const io = control()
@@ -314,11 +313,24 @@ describe('combined Stream Deck sequence', () => {
     expect(io.order).toEqual(['start', 'ready', 'show_console', 'awake'])
     expect(io.mode).toHaveBeenCalledExactlyOnceWith('show_console')
   })
-  it('returns the speakers to their normal levels unmuted on START only after the app is ready', async () => {
-    const io = { ...control(), settle: vi.fn(async () => { io.order.push('settle') }), resetAudio: vi.fn(async () => { io.order.push('audio_70'); return 'jabra_output_70' }) }
-    expect(await operateMirrorControl('start', io)).toMatchObject({ audio: 'jabra_output_70', outcome: 'started' })
-    expect(io.order).toEqual(['start', 'ready', 'normal', 'awake', 'settle', 'audio_70'])
-    expect(io.settle).toHaveBeenCalledWith(6000)
+  it.each([['start', 'normal'], ['magic', 'magic'], ['studio', 'studio']])(
+    'restores calibrated levels once on every accepted %s press after the wake microphone settles', async (action, command) => {
+      const base = control()
+      const io = { ...base, settle: vi.fn(async () => { base.order.push('settle') }),
+        resetAudio: vi.fn(async () => { base.order.push('audio_normal'); return 'jabra_output_70' }) }
+      expect(await operateMirrorControl(action, io)).toMatchObject({ audio: 'jabra_output_70', mode: 'success' })
+      expect(io.order).toEqual(['start', 'ready', command, 'awake', 'settle', 'audio_normal'])
+      expect(io.settle).toHaveBeenCalledWith(6000)
+      await operateMirrorControl(action, io)
+      expect(io.resetAudio).toHaveBeenCalledTimes(2)
+    })
+  it.each(['start', 'magic', 'studio'])('reports output reset errors without losing %s, and skips a rejected switch', async action => {
+    const io = { ...control(), settle: vi.fn(async () => {}), resetAudio: vi.fn(async () => { throw Error('private device error') }) }
+    expect(await operateMirrorControl(action, io)).toMatchObject({ mode: 'success', audio: 'jabra_output_reset_failed' })
+    io.mode.mockResolvedValue({ status: 'failed', reason: 'playback_failed' })
+    expect(await operateMirrorControl(action, io)).toMatchObject({ mode: 'failed' })
+    expect(io.resetAudio).toHaveBeenCalledOnce()
+    expect(io.settle).toHaveBeenCalledOnce()
   })
   it('keeps standby on a launch failure', async () => {
     const io = control('start_failed')

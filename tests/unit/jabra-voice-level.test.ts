@@ -24,7 +24,7 @@ describe('Jabra call volume', () => {
     expect(reset).toHaveBeenCalledTimes(1)
   })
 
-  it('START or STUDIO re-arms it for the next conversation', async () => {
+  it('re-arms it for the next conversation after a voice-mode button', async () => {
     const { reset, level } = setup()
     level.lifecycle('activating'); level.lifecycle('active'); await settle()
     level.lifecycle('dormant')
@@ -48,6 +48,46 @@ describe('Jabra call volume', () => {
     level.lifecycle('activating'); level.lifecycle('dormant')
     finish(); await settle()
     level.lifecycle('activating')
+    expect(reset).toHaveBeenCalledTimes(2)
+  })
+
+  it('covers a new mode visit after an older reset finishes without running both helpers together', async () => {
+    let finish!: () => void
+    const { reset, level } = setup()
+    reset.mockImplementationOnce(() => new Promise<void>(done => { finish = done }))
+    level.lifecycle('activating')
+    level.lifecycle('active')
+    level.lifecycle('suspending')
+    level.lifecycle('dormant')
+    level.arm()
+    level.lifecycle('activating')
+    level.lifecycle('active')
+
+    expect(reset).toHaveBeenCalledTimes(1)
+    finish()
+    await settle()
+    expect(reset).toHaveBeenCalledTimes(2)
+
+    level.lifecycle('dormant')
+    level.lifecycle('activating')
+    level.lifecycle('active')
+    await settle()
+    expect(reset).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries once on the call path if the initial reset finishes before microphone activation', async () => {
+    const { reset, level } = setup()
+    level.lifecycle('activating')
+    await settle()
+    expect(reset).toHaveBeenCalledTimes(1)
+    level.lifecycle('active')
+    await settle()
+    expect(reset).toHaveBeenCalledTimes(2)
+
+    level.lifecycle('dormant')
+    level.lifecycle('activating')
+    level.lifecycle('active')
+    await settle()
     expect(reset).toHaveBeenCalledTimes(2)
   })
 

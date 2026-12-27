@@ -20,8 +20,8 @@ remains available for rollback.
 | Second (`1,0`) | Turquoise **MUSIC LOOP** | Set every speaker to its normal level, then loop the audio files (up to 200 MB each) of shared `MusicLoop` in file-name order on every speaker while remaining files download. TV black; voice and camera off. The deck switches to the Music page. |
 | Third (`2,0`) | Blue **VIDEO LOOP** | Ensure Magic Mirror is running and ready, set every speaker to its normal level (each press), require Main's successful `play_loop` acknowledgement of actual playback, then wake the TV onto HDMI. The deck switches to the Playback page. |
 | Top right (`3,0`) | Teal **CONTROLS** | Switch to the Controls page while preserving the current mode. |
-| Bottom left (`0,1`) | Purple **MAGIC MIRROR** | Select the original Magic Mirror experience, require Main's successful `magic` acknowledgement before waking HDMI; no speaker-level reset. |
-| Bottom second (`1,1`) | Amber **STUDIO** | Like MIRROR CHAT, but require Main's successful `studio` acknowledgement (Interactive Studio mode) before waking HDMI; no speaker-level reset. Refused (Basso) when the avatar's image skill is off. |
+| Bottom left (`0,1`) | Purple **MAGIC MIRROR** | Select the original Magic Mirror experience, require Main's successful `magic` acknowledgement before waking HDMI. Restore the same speaker levels as MIRROR CHAT after the microphone settles. |
+| Bottom second (`1,1`) | Amber **STUDIO** | Like MIRROR CHAT, but require Main's successful `studio` acknowledgement (Interactive Studio mode) before waking HDMI. Restore the same speaker levels as MIRROR CHAT after the microphone settles. Refused (Basso) when the avatar's image skill is off. |
 | Bottom third (`2,1`) | **DANCE FLOOR** | Play selected Dance Floor audio on every speaker of the music route (Airfoil; the Mac's built-in speaker is skipped when another speaker is present), default 90%, after Raven says "Ready to Party?", with Raven's beat-driven head/body motion. Voice listening and camera stay off. |
 | Bottom right (`3,1`) | Red **STOP** | Cover T749 HDMI with pure black, put the TV in standby, stop Magic Mirror and its owned processes, unload its job, release the TV mouse, and reset every external CoreAudio speaker (Jabra Speak2 75, Bluetooth speakers such as A1) to its normal level, unmuted; the AirPlay Edifier takes its normal level when the app next connects it. The black cover stays until another control has a ready app and acknowledged mode. |
 
@@ -335,7 +335,7 @@ in `~/Library/Application Support/MagicMirror/ops/music-device/speaker-levels.js
 the owner then chose one VOL+ step higher by ear during MusicLoop, and on 12-13 lowered A1 from
 0.65 to 0.60 as too loud; keys match a speaker whose
 name starts with them; an unlisted speaker follows the Jabra; a missing file means 70% each,
-and Main logs `MUSIC_OUTPUT music_output_levels_uncalibrated`). START, STOP, every MUSIC LOOP and
+and Main logs `MUSIC_OUTPUT music_output_levels_uncalibrated`). MIRROR CHAT, MAGIC MIRROR, STUDIO, STOP, every MUSIC LOOP and
 VIDEO LOOP press, the end of Dance and QA restores set these; VOL±, Dance volume and a reconnecting speaker keep
 each speaker's offset from the Jabra (`stop-state`, `music-loop`, `qa-output-volume`, Main's
 `speaker-levels.ts`; 5% floor for a quieter speaker while the Jabra plays). VOL+ can always reach
@@ -348,18 +348,36 @@ carries its offset. The button log's `jabra_output_70` means the normal-level re
 token, not a 70% level). Without exactly one Jabra the reset still returns the other speakers to
 normal, then fails with `jabra_output_missing` or `jabra_output_ambiguous`.
 
+**Mode defaults (2026-12-27).** Keep input, voice output and media levels separate.
+
+| Selection | Audio behavior |
+| --- | --- |
+| MIRROR CHAT / MAGIC MIRROR / STUDIO | Each accepted press restores the calibrated levels once after the six-second microphone settling period. The Jabra carries the avatar directly, using the same saved avatar volume in all three modes (default 100%). Arm the separate call reset below. |
+| MUSIC LOOP | Restore the calibrated speakers before playback. The music player uses full source gain. Folder and track keys preserve operator adjustments. |
+| VIDEO LOOP | Restore the calibrated speakers before playback. Keep the saved loop volume (default 70%) for embedded or separate audio. |
+| DANCE FLOOR | Keep the configured dance level (default 90%) and restore calibrated levels on exit. |
+
+The three voice modes share the selected microphone. Volume controls and mode
+changes leave microphone gain alone. Native wake uses the same capture path
+in each mode. Conversation uses browser audio processing. While the microphone
+is open, keep the local Jabra connected to Airfoil but silence its music feed
+so the avatar stays direct. Operator loops release the microphone and use all
+the synchronized outputs. Speaker calibration comes from the file above.
+
 **Jabra call volume (2026-11-08).** The Jabra keeps a second stored volume for its call path,
 which it enters when a conversation opens its microphone with echo cancellation (the app's wake
 listener does not). A write made during a call is stored once the call has held for a few seconds,
 and the level stays after the call ends. Its steps are coarse: 1% is step 0, which the Jabra reads as
 muted. START's and STOP's resets run outside a call and never reach it. After the 11-07 night's
 sound work at 1% it was left muted, and Raven was nearly silent after every START. Now Main runs
-`stop-state --reset-voice` as the first conversation after each app start, START or STUDIO
+`stop-state --reset-voice` when the first conversation after launch or voice mode selection
 begins: for 10 s it returns the Jabra to its normal level, unmuted, whenever it reads otherwise,
 with writes 0.3 s apart (the switch overrides writes made in its first second). The app log shows
 `JABRA_VOICE reason=jabra_voice_level_reset`; a failure is the Console degradation
-`jabra_voice_level_reset_failed`, and the next conversation retries. Later conversations keep what a
-visitor set with the Jabra's buttons. QA runs skip it (`jabra_voice_level_qa_skipped`) and keep
+`jabra_voice_level_reset_failed`, and the next conversation retries. A fast mode change keeps the next reset pending until
+the previous helper exits. An activation that outlasts the reset gets one more
+check when the call becomes active. Later conversations preserve the visitor’s
+Jabra adjustments until the next selection. QA runs skip it (`jabra_voice_level_qa_skipped`) and keep
 their 1% hold. Raven QA conversations use synthetic input and never open the Jabra (`--physical`
 runs do); any capture that leaves a low call volume is fixed by the next production conversation.
 
@@ -470,7 +488,7 @@ Playback copy** profile (MUSIC LOOP has its own Music page, above), which has on
 
 VOL± acts at once, outside the control queue, so it never waits behind a slow start;
 it does not touch the app, TV or Electron lease and plays Pop (Basso on failure). The
-Mac mini speaker and fixed-volume HDMI are untouched, and STOP/START/MUSIC LOOP/VIDEO LOOP return
+Mac mini speaker and fixed-volume HDMI are untouched, and STOP and the three voice buttons plus MUSIC LOOP and VIDEO LOOP return
 the speakers to their normal levels. Stream Deck's built-in actions switch the page on the press, not
 on the result: a failed loop still shows Playback, and its STOP recovers. Leaving a
 loop through the Console (Return to Avatar) leaves the deck on Playback until STOP.

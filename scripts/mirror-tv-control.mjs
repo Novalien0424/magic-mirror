@@ -153,11 +153,15 @@ export async function operateMirrorControl(action, io) {
   const tv = await attempt(() => io.tv('awake'), 'tv_awake_failed')
   const mouse = ['console', 'desktop'].includes(action) && tv === 'tv_awake' && io.mouse
     ? await attempt(() => io.mouse('start'), 'mouse_start_failed') : undefined
-  // START returns the speakers to their normal levels, unmuted (owner 2026-10-31/11-07), only
-  // after the app has opened the Jabra: opening its microphone switches it to a stored step.
-  const started = action === 'start' && io.resetAudio
-    ? (await (io.settle ?? io.wait ?? (ms => new Promise(done => setTimeout(done, ms))))(6000), await attempt(() => io.resetAudio(), 'jabra_output_reset_failed')) : audio
-  return { app, mode, modeReason, tv, ...(started === undefined ? {} : { audio: started }), ...(mouse === undefined ? {} : { mouse }), outcome: tv === 'tv_awake'
+  // All three voice buttons share the same output calibration. Wait for the
+  // wake mic to settle because opening it can recall another Jabra volume.
+  // The separate call-path reset runs in Main when the conversation starts.
+  let output = audio
+  if (['start', 'magic', 'studio'].includes(action) && io.resetAudio) {
+    await (io.settle ?? io.wait ?? (ms => new Promise(done => setTimeout(done, ms))))(6000)
+    output = await attempt(() => io.resetAudio(), 'jabra_output_reset_failed')
+  }
+  return { app, mode, modeReason, tv, ...(output === undefined ? {} : { audio: output }), ...(mouse === undefined ? {} : { mouse }), outcome: tv === 'tv_awake'
     ? mouse && !['mouse_started', 'mouse_not_installed'].includes(mouse) ? mouse
       : { console: 'console_shown', loop: 'loop_playing', studio: 'studio_ready', magic: 'magic_ready', desktop: 'desktop_shown', music: 'music_preparing', dance: 'dance_preparing' }[action] ?? app : tv }
 }

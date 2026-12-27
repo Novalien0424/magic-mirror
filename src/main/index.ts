@@ -236,7 +236,7 @@ const jabraMicrophoneOpen = (): boolean => {
     || (['dormant', 'offlineLoop'].includes(lifecycle ?? '') && !wakeInputSuspended())
 }
 let refreshJabraMusic: (() => void) | undefined
-/** Sets the Jabra's separate call volume as the first conversation after a start, START or STUDIO opens it. */
+/** Sets the Jabra's separate call volume when the first visit after launch or voice mode selection opens it. */
 const jabraVoiceLevel = isDarwin ? createJabraVoiceLevel({
   enabled: !phase4QaEnabled && !phase1LiveSmokeEnabled && smokeMode.kind === 'off',
   reset: () => new Promise<void>((done, reject) => execFile(join(app.getPath('home'), 'Library/Application Support/MagicMirror/ops/stop-state'),
@@ -1578,6 +1578,8 @@ void app.whenReady().then(async () => {
   void configureWakeRuntime(runtime)
   // Interactive Studio listens for its own wake phrase; each switch reloads the wake listener.
   mirrorMode.subscribe((mode, previous) => {
+    // Console and button switches both arm the next call before wake can resume.
+    jabraVoiceLevel?.arm()
     // Magic Mirror uses a dedicated tool set. End the old visit before listening again.
     void (async () => {
       if ((mode === 'magic' || previous === 'magic') && ['active', 'activating'].includes(runtime.snapshot().lifecycle)) {
@@ -1741,7 +1743,9 @@ void app.whenReady().then(async () => {
       }
       // START selects Conversation and INTERACTIVE STUDIO selects the studio, set before
       // the avatar returns so a fast wake already sees it. PLAY LOOP keeps the switch.
-      if (action !== 'play_loop' && action !== 'music_loop' && action !== 'dance_floor' && !mirrorMode.set(action === 'studio' || action === 'magic' ? action : 'conversation', 'operator')) return false
+      const voiceMode = action === 'normal' ? 'conversation' : action === 'studio' || action === 'magic' ? action : null
+      const reselected = voiceMode !== null && mirrorMode.get() === voiceMode
+      if (voiceMode !== null && !mirrorMode.set(voiceMode, 'operator')) return false
       // MUSIC LOOP plays the folder's own files. Pressed while a subfolder already plays, it keeps
       // that music (owner 2026-11-14: the deck had fallen back to the main keys, and the press that
       // brought the Music page back restarted at the first song); STOP, then MUSIC LOOP, returns to
@@ -1752,8 +1756,8 @@ void app.whenReady().then(async () => {
         : action === 'play_loop' ? operatorLoop!.play() : operatorLoop!.normal())
       void publishMusicFolders()
       if (!success) return false
-      // START and STUDIO return the next conversation to the Jabra's normal level.
-      if (action === 'normal' || action === 'studio' || action === 'magic') jabraVoiceLevel?.arm()
+      // Re-pressing the same button doesn't fire a mode-change subscription.
+      if (reselected) jabraVoiceLevel?.arm()
       hideConsoleWindow()
       // MusicLoop is audio-only and independent of the TV (owner 2026-10-31): with the
       // panel off the black Mirror simply stays hidden.
